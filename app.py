@@ -6820,25 +6820,77 @@ def iniciar_scheduler_cotizacion():
 # INICIO DE LA APLICACIÓN
 # =============================================================================
 
-def iniciar_ngrok(port, authtoken, domain=''):
-    """Intenta abrir un túnel público con ngrok al puerto indicado."""
+# ── ngrok con reintento ──────────────────────────────────────────────────────
+# Caída 2026-11-27: el servicio arrancó con la PC todavía sin red (DNS no
+# resolvía `connect.us.ngrok-agent.com`). Antes había UN intento: falló, quedó
+# Flask vivo en localhost y prod caído desde afuera hasta reinicio manual.
+# Ahora hilo aparte reintenta hasta conectar.
+# - Esperas crecientes, tope 5 min: red que vuelve en 1 min → túnel en ~1 min.
+# - Log 1 vez por hora mientras falla: cada intento dura ~15 s (timeout de
+#   pyngrok) y el agente de ngrok ya escribe su propio error en stderr.
+# - Sin token o sin pyngrok NO se reintenta: no se arreglan solos.
+# - pyngrok mata el proceso ngrok que falló al arrancar → el próximo intento
+#   arranca limpio.
+_NGROK_ESPERAS = (15, 30, 60, 120, 300)   # segundos; después queda en la última
+_NGROK_AVISO_CADA = 3600                  # segundos entre AVISO mientras falla
+
+
+class _NgrokSinArreglo(Exception):
+    """Falla que reintentar no arregla (sin token, sin pyngrok)."""
+
+
+def _ngrok_conectar(port, authtoken, domain=''):
+    """UN intento de túnel. Lanza `_NgrokSinArreglo` o la excepción de pyngrok."""
+    if not authtoken:
+        raise _NgrokSinArreglo("ngrok habilitado pero ngrok_authtoken está vacío en config.json.")
     try:
         from pyngrok import ngrok, conf
-
-        if not authtoken:
-            log("AVISO: ngrok habilitado pero ngrok_authtoken está vacío en config.json.")
-            return
-
-        conf.get_default().auth_token = authtoken
-        opciones = {}
-        if domain:
-            opciones['hostname'] = domain
-        ngrok.connect(port, "http", **opciones)
-
     except ImportError:
-        log(f"AVISO: pyngrok no esta instalado. La app sigue en http://localhost:{port}")
-    except Exception as e:
-        log(f"AVISO: ngrok no pudo iniciarse: {e}")
+        raise _NgrokSinArreglo(f"pyngrok no esta instalado. La app sigue en http://localhost:{port}")
+
+    conf.get_default().auth_token = authtoken
+    opciones = {}
+    if domain:
+        opciones['hostname'] = domain
+    ngrok.connect(port, "http", **opciones)
+
+
+def _ngrok_con_reintento(port, authtoken, domain='', esperar=time.sleep, reloj=time.monotonic):
+    """Reintenta `_ngrok_conectar` hasta que conecte. True conectado, False sin arreglo.
+
+    `esperar` y `reloj` inyectables para los tests (sin dormir de verdad).
+    """
+    intento = 0
+    ultimo_aviso = None
+    while True:
+        intento += 1
+        try:
+            _ngrok_conectar(port, authtoken, domain)
+        except _NgrokSinArreglo as e:
+            log(f"AVISO: {e}")
+            return False
+        except Exception as e:
+            espera = _NGROK_ESPERAS[min(intento - 1, len(_NGROK_ESPERAS) - 1)]
+            ahora = reloj()
+            if ultimo_aviso is None or ahora - ultimo_aviso >= _NGROK_AVISO_CADA:
+                log(f"AVISO: ngrok no pudo iniciarse (intento {intento}): {e} "
+                    f"— reintenta solo, próximo en {espera} s.")
+                ultimo_aviso = ahora
+            esperar(espera)
+            continue
+        if intento > 1:
+            log(f"OK: ngrok conectado al intento {intento}.")
+        return True
+
+
+def iniciar_ngrok(port, authtoken, domain=''):
+    """Abre el túnel ngrok en hilo aparte, con reintento. No bloquea el arranque."""
+    threading.Thread(
+        target=_ngrok_con_reintento,
+        args=(port, authtoken, domain),
+        daemon=True,
+        name='ngrok-reintento'
+    ).start()
 
 
 @app.errorhandler(404)
