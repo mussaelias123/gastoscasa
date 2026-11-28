@@ -33,7 +33,8 @@ Si pide login: **detenerse y avisar al usuario**. Sesión iniciada normal.
 - Ejecutable: `C:/Users/elias/AppData/Local/Programs/Python/Python313/python.exe`.
 - Working dir: carpeta del repo.
 - Comandos:
-  - Restart: requiere admin. `Start-Process E:\Fondo\nssm.exe -ArgumentList 'restart','GastosCasa' -Verb RunAs`.
+  - Restart: `E:\Fondo\nssm.exe restart GastosCasa` — **sin admin ni UAC** para usuario `elias` (desde 2026-11-28: ACE `(A;;CCLCSWRPWPLORC;;;<SID elias>)` agregado al SDDL del servicio con `sc sdset`; ver con `sc.exe sdshow GastosCasa`). ⚠ Cualquier programa con usuario `elias` puede frenar/arrancar `GastosCasa` (no cambiar su config). Otro usuario o SDDL reseteado → `Start-Process ... -Verb RunAs` (pide UAC).
+  - Arranque tras corte de luz: automático, NO pide UAC (servicio `Auto`, LocalSystem).
   - Status: `E:\Fondo\nssm.exe status GastosCasa` (NO requiere admin).
 
 ## Modo desarrollo local
