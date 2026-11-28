@@ -207,6 +207,7 @@ tareas/ocultos = permanente (todos los días).
 - `iniciar_scheduler_cotizacion()`: refresh cotización USD a horarios fijos.
 - `iniciar_scheduler_push()` (hilo `push-scheduler`): el motor de avisos automáticos, una vuelta cada `_PUSH_INTERVALO = 600` s. **Ya está conectado al envío**, pero con `push_enabled` en `False` solo loguea `SECO: flanco push ...` lo que mandaría. Prendido manda con frenos (silencio, topes, intervalo entre tandas). Detalle completo en `CONTEXT_PUSH_MOTOR.md`.
 - Los tres se inician en `run_flask()`. NO bloquean request loop.
+- `iniciar_ngrok()` también es hilo (`ngrok-reintento`): reintenta hasta conectar, ya no bloquea el arranque. Detalle en `CONTEXT_DEPLOY.md` §ngrok.
 
 ## Helpers de backup
 - `_DB_PATH = database.DB_PATH` (fuente única; ya no hay join hardcodeado a `gastos.db` en `app.py`).
