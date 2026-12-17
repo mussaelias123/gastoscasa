@@ -1637,7 +1637,6 @@ function initFiltros() {
 
     var filtroPersona = 'todos';
     var filtroMoneda  = 'todos';
-    var filtroSinCategoria = false;
     var filtroBusqueda = '';
 
     function aplicarFiltros() {
@@ -1647,15 +1646,13 @@ function initFiltros() {
         filas.forEach(function(fila) {
             var persona = fila.dataset.persona;
             var moneda  = fila.dataset.moneda;
-            var categoria = fila.dataset.categoria;
             var descripcion = (fila.dataset.descripcion || '').toLowerCase();
 
             var okPersona   = (filtroPersona === 'todos' || persona === filtroPersona);
             var okMoneda    = (filtroMoneda  === 'todos' || moneda  === filtroMoneda);
-            var okCategoria = (!filtroSinCategoria || categoria === 'No Definido');
             var okBusqueda  = (filtroBusqueda === '' || descripcion.indexOf(filtroBusqueda) !== -1);
 
-            if (okPersona && okMoneda && okCategoria && okBusqueda) {
+            if (okPersona && okMoneda && okBusqueda) {
                 fila.style.display = '';
                 visibles++;
             } else {
@@ -1683,15 +1680,6 @@ function initFiltros() {
             aplicarFiltros();
         });
     });
-
-    var btnSinCategoria = document.getElementById('btn-filtro-sin-categoria');
-    if (btnSinCategoria) {
-        btnSinCategoria.addEventListener('click', function() {
-            filtroSinCategoria = !filtroSinCategoria;
-            btnSinCategoria.classList.toggle('filtro-activo', filtroSinCategoria);
-            aplicarFiltros();
-        });
-    }
 
     var inputBuscar = document.getElementById('input-buscar');
     if (inputBuscar) {

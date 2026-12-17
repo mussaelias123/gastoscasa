@@ -608,6 +608,173 @@ html[data-theme="dark"] .app-ico--luna { display: none; }
    los <button> que lo acompañan. */
 .modal-botones a { text-decoration: none; display: inline-block; }
 
+/* ── Popup "Categorizar" de /gastos (static/categorizar.js) ─────────────────
+   Todas las filas —títulos, grupos y gastos sueltos— usan la misma grilla, con
+   anchos fijos salvo la descripción: así las columnas caen alineadas. Los
+   títulos viven dentro del scroll (sticky) para compartir ancho con las filas
+   también cuando aparece la barra. */
+.cat-caja {
+  width: min(94%, 56rem);
+  max-height: 88vh;
+  max-height: 88dvh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  box-shadow: var(--sombra-modal);
+}
+
+.cat-cabecera {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.9rem 1rem;
+  border-bottom: 1px solid var(--color-borde);
+}
+
+.cat-cabecera h3 { margin: 0; font-size: 1.05rem; }
+.cat-contador { font-size: 0.8rem; color: var(--color-texto-muted); }
+.cat-cabecera .btn { padding: 0.4rem 0.8rem; font-size: 0.8rem; }
+.cat-cabecera .btn[hidden] { display: none; }
+
+.cat-cerrar {
+  grid-column: 4;
+  width: 2rem;
+  height: 2rem;
+  border: none;
+  border-radius: var(--radio-borde);
+  background: transparent;
+  color: var(--color-texto-muted);
+  font-size: 1rem;
+  cursor: pointer;
+}
+.cat-cerrar:hover { background: var(--color-fondo); color: var(--color-texto); }
+
+.cat-error {
+  margin: 0;
+  padding: 0.6rem 1rem;
+  background: var(--color-peligro-suave);
+  color: var(--color-texto);
+  font-size: 0.82rem;
+}
+.cat-error[hidden] { display: none; }
+
+.cat-cuerpo {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.cat-fila {
+  display: grid;
+  grid-template-columns: 1.75rem minmax(0, 1fr) 9rem 11.5rem 5.25rem;
+  align-items: center;
+  column-gap: 0.6rem;
+  padding: 0.4rem 1rem;
+  border-bottom: 1px solid var(--color-borde);
+  border-left: 3px solid transparent;
+  font-size: 0.85rem;
+}
+
+.cat-titulos {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--color-fondo);
+  color: var(--color-texto-muted);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+.cat-titulos[hidden] { display: none; }
+
+.cat-sugerida { border-left-color: var(--color-alerta); }
+.cat-guardada {
+  border-left-color: var(--color-exito);
+  background: var(--color-fondo);    /* fallback sin color-mix */
+  background: color-mix(in srgb, var(--color-exito) 9%, var(--color-superficie));
+}
+
+.cat-gasto { font-size: 0.8rem; color: var(--color-texto-muted); }
+.cat-gasto .cat-desc { padding-left: 0.9rem; }
+
+.cat-desc { overflow-wrap: anywhere; }
+.cat-cantidad { color: var(--color-texto-muted); }
+.cat-monto { text-align: right; font-variant-numeric: tabular-nums; }
+
+.cat-toggle {
+  width: 1.75rem;
+  height: 1.75rem;
+  padding: 0;
+  border: none;
+  border-radius: var(--radio-borde);
+  background: transparent;
+  color: var(--color-texto-muted);
+  font-size: 0.9rem;
+}
+button.cat-toggle { cursor: pointer; }
+button.cat-toggle:hover { background: var(--color-fondo); color: var(--color-texto); }
+
+.cat-select {
+  width: 100%;
+  min-width: 0;
+  height: 2rem;
+  padding: 0 0.5rem;
+  border: 1px solid var(--color-borde);
+  border-radius: var(--radio-borde);
+  background: var(--color-superficie);
+  color: var(--color-texto);
+  font-family: var(--fuente-principal);
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+.cat-select:focus { outline: none; border-color: var(--color-acento); }
+.cat-sugerida .cat-select { border-style: dashed; color: var(--color-texto-muted); }
+
+.cat-accion { display: flex; justify-content: center; }
+.cat-btn { width: 100%; height: 2rem; padding: 0; }
+.cat-deshacer {
+  padding: 0.3rem 0;
+  border: none;
+  background: transparent;
+  color: var(--color-acento);
+  font-family: var(--fuente-principal);
+  font-size: 0.78rem;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.cat-caja :disabled { opacity: 0.55; cursor: default; }
+
+.cat-vacio {
+  margin: 0;
+  padding: 2rem 1rem;
+  text-align: center;
+  color: var(--color-texto-muted);
+}
+
+@media (max-width: 640px) {
+  .cat-caja { width: 96%; }
+  .cat-cabecera { grid-template-columns: minmax(0, 1fr) auto; row-gap: 0.4rem; }
+  .cat-cabecera h3 { grid-column: 1; grid-row: 1; }
+  .cat-cerrar { grid-column: 2; grid-row: 1; }
+  .cat-contador { grid-column: 1 / -1; }
+  .cat-cabecera .btn { grid-column: 1 / -1; }
+  .cat-titulos { display: none; }
+  .cat-fila {
+    grid-template-columns: 1.75rem minmax(0, 1fr) 5.25rem;
+    grid-template-areas: "abrir desc monto"
+                         "abrir cat  accion";
+    row-gap: 0.3rem;
+    column-gap: 0.4rem;
+    padding: 0.5rem 0.6rem;
+  }
+  .cat-fila .cat-toggle { grid-area: abrir; align-self: start; }
+  .cat-fila .cat-desc   { grid-area: desc; }
+  .cat-fila .cat-monto  { grid-area: monto; font-size: 0.75rem; }
+  .cat-fila .cat-select { grid-area: cat; }
+  .cat-fila .cat-accion { grid-area: accion; }
+}
+
 .tarjeta {
   background-color: var(--color-superficie);
   border-radius: var(--radio-borde);
