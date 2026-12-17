@@ -35,6 +35,7 @@ import os
 import secrets
 import threading
 import time
+import unicodedata
 from datetime import datetime, timedelta, date
 
 CONFIG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'config.json')
@@ -4014,12 +4015,19 @@ def editar(id):
             if request.form.get('ambito_presente') == '1':
                 es_personal = _leer_personal_form(request.form, tipo, categoria)
 
-            # Recalculamos monto_usd con la cotización actual cada vez que se
-            # edita. Va ADENTRO del try: sin cotización válida lanza ValueError
-            # y el movimiento queda como estaba (antes esta línea estaba afuera
-            # y un ValueError terminaba en 500).
-            cfg_actual = config.cargar_config(CONFIG_FILE)
-            monto_usd, cotizacion_aplicada = _calcular_monto_usd(monto, moneda, cfg_actual)
+            # monto_usd es "cuántos dólares eran ESE día": se recalcula solo si
+            # cambió lo que se convierte (monto o moneda). Corregir una
+            # categoría o una descripción no puede pisarlo con la cotización
+            # de hoy. El recálculo va ADENTRO del try: sin cotización válida
+            # lanza ValueError y el movimiento queda como estaba.
+            previo = database.obtener_movimiento(id)
+            if (previo is not None and previo['monto_usd'] is not None
+                    and previo['monto'] == monto and previo['moneda'] == moneda):
+                monto_usd           = previo['monto_usd']
+                cotizacion_aplicada = previo['cotizacion_usd_aplicada']
+            else:
+                cfg_actual = config.cargar_config(CONFIG_FILE)
+                monto_usd, cotizacion_aplicada = _calcular_monto_usd(monto, moneda, cfg_actual)
         except ValueError as e:
             # Validación (un campo inválido, un sueldo marcado como personal,
             # la falta de una cotización válida). Se vuelve al formulario con
@@ -4043,6 +4051,166 @@ def editar(id):
         if mov is None:
             return redirect(url_for('gastos'))
         return render_template('editar.html', mov=mov)
+
+
+# =============================================================================
+# CATEGORIZAR EN LOTE — el popup "Categorizar" de /gastos
+# =============================================================================
+
+_SIN_CATEGORIA = 'No Definido'
+
+# Lo que ofrece el popup: las categorías de gasto de app.js (CATEGORIAS.gasto)
+# menos tres. 'No Definido' es lo que se está sacando; 'Fijo' mueve el checklist
+# de gastos fijos; 'Cambio' saca el gasto de los totales del Resumen. Esas dos
+# últimas se ponen de a una, con el lápiz.
+_CATEGORIAS_LOTE = (
+    'Comida y bebida', 'Entretenimiento', 'Salud', 'Transporte', 'Servicios',
+    'Ropa', 'Hogar', 'Educación', 'Turismo', 'Mascotas', 'Familia/Amigos', 'Otros',
+)
+
+
+def _clave_descripcion(texto):
+    """Descripción normalizada para comparar: sin tildes, mayúsculas ni signos."""
+    plano = unicodedata.normalize('NFKD', str(texto or ''))
+    plano = ''.join(c for c in plano if not unicodedata.combining(c))
+    return ' '.join(_re.sub(r'[\W_]+', ' ', plano.casefold()).split())
+
+
+def _a_una_letra(a, b):
+    """True si `a` pasa a ser `b` cambiando, agregando o sacando UN carácter."""
+    if abs(len(a) - len(b)) > 1:
+        return False
+    if len(a) > len(b):
+        a, b = b, a
+    i = 0
+    while i < len(a) and a[i] == b[i]:
+        i += 1
+    if len(a) == len(b):
+        return a[i + 1:] == b[i + 1:]
+    return a[i:] == b[i + 1:]
+
+
+def _claves_parecidas(a, b):
+    """
+    True si dos claves (ver _clave_descripcion) son "el mismo comercio":
+    iguales, una es el comienzo en palabras enteras de la otra ('freshy' y
+    'freshy cena'), o difieren en una letra ('suchi' y 'sushi').
+
+    Los mínimos de largo son para que 'la' no se trague todo lo que empieza con
+    'la', ni se junten palabras cortas que se parecen de casualidad.
+    """
+    if a == b:
+        return True
+    corta, larga = sorted((a, b), key=len)
+    if len(corta) >= 4 and larga.startswith(corta + ' '):
+        return True
+    return (len(corta) >= 5 and a[0] == b[0]
+            and not any(c.isdigit() for c in a + b)
+            and _a_una_letra(a, b))
+
+
+def _agrupar_sin_categoria(movs, historial):
+    """
+    Junta los gastos sin categoría por descripción parecida y le pone a cada
+    grupo la categoría que más se usó antes con ese nombre.
+
+    movs:      filas con id, descripcion, moneda, monto.
+    historial: filas con descripcion, categoria, veces.
+    Devuelve [{'nombre', 'sugerida' (o None), 'filas'}], los grupos más
+    grandes primero.
+    """
+    por_clave = {}
+    for mov in movs:
+        por_clave.setdefault(_clave_descripcion(mov['descripcion']), []).append(mov)
+
+    # De la clave más corta a la más larga, así 'freshy' ya existe cuando llega
+    # 'freshy cena'. Se compara solo contra la semilla del grupo (su primera
+    # clave): comparando contra cualquier miembro, los parecidos se encadenan.
+    grupos = []
+    for clave in sorted(por_clave, key=lambda k: (len(k), k)):
+        for grupo in grupos:
+            if _claves_parecidas(grupo['claves'][0], clave):
+                grupo['claves'].append(clave)
+                break
+        else:
+            grupos.append({'claves': [clave]})
+
+    usos = {}
+    for fila in historial:
+        if fila['categoria'] not in _CATEGORIAS_LOTE:
+            continue
+        cuenta = usos.setdefault(_clave_descripcion(fila['descripcion']), {})
+        cuenta[fila['categoria']] = cuenta.get(fila['categoria'], 0) + fila['veces']
+
+    resultado = []
+    for grupo in grupos:
+        # El mismo nombre manda; recién si nunca se usó, vale uno parecido.
+        fuentes = [k for k in grupo['claves'] if k in usos]
+        if not fuentes:
+            fuentes = [k for k in usos if _claves_parecidas(grupo['claves'][0], k)]
+        votos = {}
+        for k in fuentes:
+            for categoria, veces in usos[k].items():
+                votos[categoria] = votos.get(categoria, 0) + veces
+        sugerida = min(votos, key=lambda c: (-votos[c], c)) if votos else None
+
+        filas = [m for k in grupo['claves'] for m in por_clave[k]]
+        nombres = [m['descripcion'] for m in por_clave[grupo['claves'][0]]]
+        resultado.append({
+            'nombre':   max(sorted(set(nombres)), key=nombres.count),
+            'sugerida': sugerida,
+            'filas':    filas,
+        })
+
+    resultado.sort(key=lambda g: (-len(g['filas']), _clave_descripcion(g['nombre'])))
+    return resultado
+
+
+@app.route('/api/gastos/sin-categoria')
+def api_gastos_sin_categoria():
+    try:
+        grupos = _agrupar_sin_categoria(database.obtener_gastos_sin_categoria(),
+                                        database.obtener_historial_categorias())
+        salida = []
+        for grupo in grupos:
+            totales, filas = {}, []
+            for mov in grupo['filas']:
+                formato = fmt_ars if mov['moneda'] == 'ars' else fmt_usd
+                totales[formato] = totales.get(formato, 0) + mov['monto']
+                filas.append({'id': mov['id'],
+                              'descripcion': mov['descripcion'] or '',
+                              'monto': formato(mov['monto'])})
+            salida.append({
+                'nombre':   grupo['nombre'] or '',
+                'sugerida': grupo['sugerida'],
+                'monto':    ' + '.join(f(total) for f, total in totales.items()),
+                'filas':    filas,
+            })
+        return jsonify({'ok': True, 'categorias': list(_CATEGORIAS_LOTE),
+                        'grupos': salida})
+    except Exception as e:
+        return jsonify({'ok': False, 'error': str(e)}), 500
+
+
+@app.route('/api/gastos/categorizar', methods=['POST'])
+def api_gastos_categorizar():
+    try:
+        validas = (_SIN_CATEGORIA,) + _CATEGORIAS_LOTE
+        categoria = _form_opcion(request.form, 'categoria', validas,
+                                 'Elegí una categoría válida.')
+        anterior = _form_opcion(request.form, 'anterior', validas,
+                                'La categoría anterior no es válida.')
+        crudo = request.form.get('ids') or ''
+        if not _re.fullmatch(r'[0-9]{1,12}(,[0-9]{1,12}){0,4999}', crudo):
+            raise ValueError('La lista de movimientos no es válida.')
+        ids = [int(x) for x in crudo.split(',')]
+
+        cambiados = database.categorizar_movimientos(ids, categoria, anterior)
+        return jsonify({'ok': True, 'ids': cambiados})
+    except ValueError as e:
+        return jsonify({'ok': False, 'error': str(e)}), 400
+    except Exception as e:
+        return jsonify({'ok': False, 'error': str(e)}), 500
 
 
 # =============================================================================

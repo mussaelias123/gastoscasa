@@ -338,6 +338,8 @@ después de 10 altas iguales, y que esas 10 no escriban.
 | `agregar_movimiento(..., personal=0)` | `id` nuevo | 14 parámetros — ver firma |
 | `eliminar_movimiento(id)` | None | |
 | `obtener_movimiento(id)` | `Row` o None | Sin filtro de ámbito: es por id |
+| `obtener_gastos_sin_categoria()` / `obtener_historial_categorias()` | filas | Popup "Categorizar". Solo gastos `personal=0`. Sin categoría = `NULL` \| vacía \| `No Definido` (`_SQL_CATEGORIA_EFECTIVA`) |
+| `categorizar_movimientos(ids, categoria, anterior)` | ids cambiados | UPDATE de SOLO `categoria` (`monto_usd` intacto), gastos `personal=0` que siguen en `anterior` → no pisa cambios hechos desde otro dispositivo |
 | `editar_movimiento(..., personal=None)` | None | `personal=None` **no toca la columna** (un form viejo no mueve el movimiento de bolsillo); `0`/`1` lo mueve |
 | `calcular_saldos_personales(persona, hasta=None)` | `{'ars','usd','total_usd'}` | Cuenta personal de UNA persona: lo cargado como `personal=1` **+ el resto del sueldo derivado**. `total_usd` usa el `monto_usd` congelado (no revalúa a hoy) |
 | `obtener_sueldos_resto(persona, mes=None, limite=None)` | `list[Row]` | Sueldos del FONDO que dejaron resto personal, con `resto` y `resto_usd` calculados por fila. Materia prima de las filas sintéticas de Personal (`id` = el del sueldo real). Excluye factor NULL, `<0` o `>=1` |

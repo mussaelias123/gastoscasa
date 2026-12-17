@@ -116,7 +116,7 @@
       </div>
 
       <div class="filtros-grupo">
-        <button id="btn-filtro-sin-categoria" class="btn-filtro" type="button">Sólo sin categoría</button>
+        <button id="btn-categorizar" class="btn-filtro" type="button" aria-haspopup="dialog">Categorizar</button>
       </div>
 
       <div class="filtros-grupo">
@@ -213,10 +213,35 @@
 {# Contenedor de notificaciones toast — los agrega JS dinámicamente #}
 <div class="toast-container" id="toast-container"></div>
 
+{# Popup "Categorizar": todos los gastos sin categoría, agrupados. Las filas las
+   arma static/categorizar.js; acá va solo el marco. #}
+<div id="modal-categorizar" class="modal-fondo" hidden>
+  <div class="tarjeta cat-caja" role="dialog" aria-modal="true" aria-labelledby="cat-titulo">
+    <div class="cat-cabecera">
+      <h3 id="cat-titulo">Sin categoría</h3>
+      <span class="cat-contador" id="cat-contador" aria-live="polite"></span>
+      <button type="button" class="btn btn-acento" id="cat-aceptar-todas" hidden>Aceptar sugeridas</button>
+      <button type="button" class="cat-cerrar" id="cat-cerrar" title="Cerrar" aria-label="Cerrar">✕</button>
+    </div>
+    <p class="cat-error" id="cat-error" role="alert" hidden></p>
+    <div class="cat-cuerpo">
+      <div class="cat-fila cat-titulos" id="cat-titulos">
+        <span></span>
+        <span>Descripción</span>
+        <span class="cat-monto">Monto</span>
+        <span>Categoría</span>
+        <span></span>
+      </div>
+      <div id="cat-lista"></div>
+    </div>
+  </div>
+</div>
+
 {% endblock %}
 
 {% block scripts %}
 <script nonce="{{ csp_nonce }}">
   var GASTOS_FIJOS = {{ gastos_fijos_json | tojson }};
 </script>
+<script src="{{ url_for('static', filename='categorizar.js') }}?v={{ static_version }}"></script>
 {% endblock %}

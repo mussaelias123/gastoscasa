@@ -938,6 +938,77 @@ def editar_movimiento(id, fecha, descripcion, persona, moneda, tipo, monto, cate
 
 
 # =============================================================================
+# FUNCIONES: Categorizar gastos en lote (popup "Categorizar" de /gastos)
+# =============================================================================
+#
+# "Sin categoría" son tres cosas en la base: NULL, texto vacío y el 'No Definido'
+# que pone el formulario. La expresión las junta en una sola. Es un literal fijo
+# (no lleva datos de usuario), por eso se puede interpolar en el SQL.
+#
+# Las tres funciones miran SOLO gastos del fondo familiar (personal = 0).
+_SQL_CATEGORIA_EFECTIVA = "COALESCE(NULLIF(TRIM(categoria), ''), 'No Definido')"
+
+
+def obtener_gastos_sin_categoria():
+    """Todos los gastos del fondo sin categoría, de cualquier fecha."""
+    conn = conectar()
+    filas = conn.execute(f'''
+        SELECT id, fecha, descripcion, moneda, monto
+        FROM movimientos
+        WHERE personal = 0 AND tipo = 'gasto'
+          AND {_SQL_CATEGORIA_EFECTIVA} = 'No Definido'
+        ORDER BY fecha DESC, id DESC
+    ''').fetchall()
+    conn.close()
+    return filas
+
+
+def obtener_historial_categorias():
+    """Cuántas veces se usó cada categoría con cada descripción (para sugerir)."""
+    conn = conectar()
+    filas = conn.execute(f'''
+        SELECT descripcion, categoria, COUNT(*) AS veces
+        FROM movimientos
+        WHERE personal = 0 AND tipo = 'gasto'
+          AND {_SQL_CATEGORIA_EFECTIVA} != 'No Definido'
+        GROUP BY descripcion, categoria
+    ''').fetchall()
+    conn.close()
+    return filas
+
+
+def categorizar_movimientos(ids, categoria, anterior):
+    """
+    Pone `categoria` a los gastos del fondo `ids` que HOY están en `anterior`
+    ('No Definido' incluye NULL y vacío). Devuelve los ids que cambió.
+
+    El filtro por `anterior` es para no pisar lo que la otra persona haya
+    categorizado mientras el popup estaba abierto, y sirve igual para deshacer
+    (categoria='No Definido', anterior=la que se había puesto).
+
+    Toca UNA columna. No pasa por editar_movimiento a propósito: monto_usd y
+    cotizacion_usd_aplicada tienen que quedar como estaban.
+    """
+    if not ids:
+        return []
+    marcas = ','.join('?' * len(ids))
+    conn = conectar()
+    try:
+        filas = conn.execute(f'''
+            UPDATE movimientos
+            SET categoria = ?
+            WHERE id IN ({marcas})
+              AND personal = 0 AND tipo = 'gasto'
+              AND {_SQL_CATEGORIA_EFECTIVA} = ?
+            RETURNING id
+        ''', [categoria, *ids, anterior]).fetchall()
+        conn.commit()
+        return sorted(fila[0] for fila in filas)
+    finally:
+        conn.close()
+
+
+# =============================================================================
 # FUNCIONES: Cuenta personal (módulo Personal)
 # =============================================================================
 #
