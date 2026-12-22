@@ -29,6 +29,7 @@ DEFAULTS = {
     "ngrok_enabled": False,
     "ngrok_authtoken": "",
     "ngrok_domain": "",
+    "ngrok_traffic_policy": {},   # opcional: política de tráfico de ngrok, tal cual (ver CONTEXT_DEPLOY)
     "app_name": "Gastos Casa",
     "factor_sueldo": 0.7,
     # ── Lactancia (banco de leche) — editables desde el panel "Ajustes" de

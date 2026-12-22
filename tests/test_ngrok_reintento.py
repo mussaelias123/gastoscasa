@@ -12,6 +12,8 @@
 #   3. Al conectar tras fallar → `OK: ngrok conectado al intento N.`
 #   4. Sin token → NO reintenta (no se arregla solo).
 #   5. `iniciar_ngrok` no bloquea: corre en hilo daemon.
+#   6. `ngrok_traffic_policy`: con política → `traffic_policy` a pyngrok; sin
+#      clave → no se pasa; tipo inválido → AVISO y conecta SIN política.
 #
 # COMO CORRER:
 #   python -m unittest tests.test_ngrok_reintento -v
@@ -110,9 +112,69 @@ class TestNgrokReintento(unittest.TestCase):
             app_module.iniciar_ngrok(5000, 'tok', 'x.ngrok-free.dev')
         kwargs = hilo.call_args.kwargs
         self.assertIs(kwargs['target'], app_module._ngrok_con_reintento)
-        self.assertEqual(kwargs['args'], (5000, 'tok', 'x.ngrok-free.dev'))
+        self.assertEqual(kwargs['args'], (5000, 'tok', 'x.ngrok-free.dev', None))
         self.assertTrue(kwargs['daemon'])
         hilo.return_value.start.assert_called_once()
+
+
+POLITICA = {"on_http_request": [{"name": "bita", "expressions": ["req.url.path == '/bita'"],
+                                  "actions": [{"type": "forward-internal",
+                                               "config": {"url": "https://bita.internal"}}]}]}
+
+
+class TestNgrokTrafficPolicy(unittest.TestCase):
+    """`ngrok_traffic_policy`: Fondo la pasa tal cual, sin saber para qué sirve."""
+
+    def conectar(self, **kw):
+        """Corre `_ngrok_conectar` con pyngrok falso. Devuelve el mock de `ngrok.connect`."""
+        connect = unittest.mock.Mock()
+        pyngrok = unittest.mock.Mock()
+        pyngrok.ngrok.connect = connect
+        modulos = {'pyngrok': pyngrok, 'pyngrok.ngrok': pyngrok.ngrok, 'pyngrok.conf': pyngrok.conf}
+        with unittest.mock.patch.dict(sys.modules, modulos):
+            app_module._ngrok_conectar(5000, 'tok', 'x.ngrok-free.dev', **kw)
+        return connect
+
+    def test_con_politica_se_pasa_a_pyngrok(self):
+        connect = self.conectar(traffic_policy=POLITICA)
+        connect.assert_called_once_with(5000, 'http', hostname='x.ngrok-free.dev',
+                                        traffic_policy=POLITICA)
+
+    def test_sin_politica_no_se_pasa_el_kwarg(self):
+        for valor in ({}, None):
+            connect = self.conectar(traffic_policy=valor)
+            connect.assert_called_once_with(5000, 'http', hostname='x.ngrok-free.dev')
+        connect = self.conectar()
+        self.assertNotIn('traffic_policy', connect.call_args.kwargs)
+
+    def args_del_hilo(self, valor):
+        logs = []
+        with unittest.mock.patch.object(app_module.threading, 'Thread') as hilo, \
+                unittest.mock.patch.object(app_module, 'log', logs.append):
+            app_module.iniciar_ngrok(5000, 'tok', 'x.ngrok-free.dev', valor)
+        return hilo.call_args.kwargs['args'], logs
+
+    def test_iniciar_pasa_la_politica_valida_sin_aviso(self):
+        args, logs = self.args_del_hilo(POLITICA)
+        self.assertEqual(args[3], POLITICA)
+        self.assertEqual(logs, [])
+
+    def test_ausente_o_vacia_no_avisa(self):
+        for valor in (None, {}):
+            args, logs = self.args_del_hilo(valor)
+            self.assertIsNone(args[3])
+            self.assertEqual(logs, [])
+
+    def test_tipo_invalido_avisa_y_conecta_sin_politica(self):
+        for valor in ('{"on_http_request": []}', [POLITICA], 5, True):
+            args, logs = self.args_del_hilo(valor)
+            self.assertIsNone(args[3])
+            self.assertEqual(len(logs), 1)
+            self.assertTrue(logs[0].startswith('AVISO:'))
+            self.assertIn('ngrok_traffic_policy', logs[0])
+            # y el túnel efectivamente se abre sin el kwarg
+            connect = self.conectar(traffic_policy=args[3])
+            self.assertNotIn('traffic_policy', connect.call_args.kwargs)
 
 
 if __name__ == '__main__':
