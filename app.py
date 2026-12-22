@@ -7007,7 +7007,24 @@ class _NgrokSinArreglo(Exception):
     """Falla que reintentar no arregla (sin token, sin pyngrok)."""
 
 
-def _ngrok_conectar(port, authtoken, domain=''):
+def _ngrok_politica(valor):
+    """Valida `ngrok_traffic_policy` de config.json. Devuelve dict o None (sin política).
+
+    Fondo no interpreta la política: la pasa tal cual a ngrok. Solo exige que sea
+    un objeto JSON. Ausente, null o `{}` → sin política (sin aviso). Cualquier otro
+    tipo → `AVISO:` y el túnel arranca SIN política: una clave mal escrita nunca
+    debe dejar a Fondo caído desde afuera.
+    """
+    if valor is None or valor == {}:
+        return None
+    if not isinstance(valor, dict):
+        log(f"AVISO: ngrok_traffic_policy debe ser un objeto JSON (es {type(valor).__name__}): "
+            "el túnel arranca SIN política.")
+        return None
+    return valor
+
+
+def _ngrok_conectar(port, authtoken, domain='', traffic_policy=None):
     """UN intento de túnel. Lanza `_NgrokSinArreglo` o la excepción de pyngrok."""
     if not authtoken:
         raise _NgrokSinArreglo("ngrok habilitado pero ngrok_authtoken está vacío en config.json.")
@@ -7020,10 +7037,12 @@ def _ngrok_conectar(port, authtoken, domain=''):
     opciones = {}
     if domain:
         opciones['hostname'] = domain
+    if traffic_policy:
+        opciones['traffic_policy'] = traffic_policy
     ngrok.connect(port, "http", **opciones)
 
 
-def _ngrok_con_reintento(port, authtoken, domain='', esperar=time.sleep, reloj=time.monotonic):
+def _ngrok_con_reintento(port, authtoken, domain='', traffic_policy=None, esperar=time.sleep, reloj=time.monotonic):
     """Reintenta `_ngrok_conectar` hasta que conecte. True conectado, False sin arreglo.
 
     `esperar` y `reloj` inyectables para los tests (sin dormir de verdad).
@@ -7033,7 +7052,7 @@ def _ngrok_con_reintento(port, authtoken, domain='', esperar=time.sleep, reloj=t
     while True:
         intento += 1
         try:
-            _ngrok_conectar(port, authtoken, domain)
+            _ngrok_conectar(port, authtoken, domain, traffic_policy)
         except _NgrokSinArreglo as e:
             log(f"AVISO: {e}")
             return False
@@ -7051,11 +7070,15 @@ def _ngrok_con_reintento(port, authtoken, domain='', esperar=time.sleep, reloj=t
         return True
 
 
-def iniciar_ngrok(port, authtoken, domain=''):
-    """Abre el túnel ngrok en hilo aparte, con reintento. No bloquea el arranque."""
+def iniciar_ngrok(port, authtoken, domain='', traffic_policy=None):
+    """Abre el túnel ngrok en hilo aparte, con reintento. No bloquea el arranque.
+
+    `traffic_policy`: valor crudo de `ngrok_traffic_policy` (se valida acá, una vez).
+    """
+    politica = _ngrok_politica(traffic_policy)
     threading.Thread(
         target=_ngrok_con_reintento,
-        args=(port, authtoken, domain),
+        args=(port, authtoken, domain, politica),
         daemon=True,
         name='ngrok-reintento'
     ).start()
@@ -7089,7 +7112,8 @@ def run_flask():
         modo = 'first_run — solo localhost, completar Settings'
     elif cfg.get('ngrok_enabled', False) and 'DEV' not in cfg.get('app_name', ''):
         host = '127.0.0.1'
-        iniciar_ngrok(port, cfg.get('ngrok_authtoken', ''), cfg.get('ngrok_domain', ''))
+        iniciar_ngrok(port, cfg.get('ngrok_authtoken', ''), cfg.get('ngrok_domain', ''),
+                      cfg.get('ngrok_traffic_policy'))
         modo = 'producción — expuesta vía ngrok'
     elif 'DEV' in cfg.get('app_name', '') or cfg.get('auth_disabled', False):
         host = '127.0.0.1'

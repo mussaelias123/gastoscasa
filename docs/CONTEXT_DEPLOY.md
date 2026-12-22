@@ -50,6 +50,17 @@ Si pide login: **detenerse y avisar al usuario**. Sesión iniciada normal.
 - API local: `http://localhost:4040/api/tunnels` (inspección).
 - `ngrok_enabled=False` o falta token → no levanta (solo localhost).
 - **Reintento** (desde caída 2026-11-27: servicio arrancó sin red/DNS, 1 solo intento, túnel nunca levantó): hilo `ngrok-reintento` (`_ngrok_con_reintento`), esperas `_NGROK_ESPERAS` 15→300 s, sigue hasta conectar. `AVISO:` 1 vez/hora mientras falla (cada intento ~15 s + stderr propio del agente); al lograr tras fallar → `OK: ngrok conectado al intento N.` Sin token / sin pyngrok → no reintenta (`_NgrokSinArreglo`). Test: `tests/test_ngrok_reintento.py`.
+- **Política de tráfico (opcional)**: clave `ngrok_traffic_policy` en `config.json`, un objeto JSON con la [Traffic Policy de ngrok](https://ngrok.com/docs/traffic-policy/) tal cual (`{"on_http_request": [...]}`). Si está y no es vacía, `_ngrok_conectar` la pasa como `traffic_policy=` a `ngrok.connect` (pyngrok 7.5.1 reenvía las opciones tal cual a `POST /api/tunnels` del agente; funciona en el plan gratis). Fondo NO interpreta la política: no sabe para qué se usa. Ausente, `null` o `{}` → túnel sin política. Tipo inválido (string, lista, número) → `AVISO:` en el log y el túnel arranca SIN política (Fondo nunca queda caído por esto; se valida una sola vez en `iniciar_ngrok`, no en cada reintento). **Se aplica al reiniciar el servicio** (`nssm restart GastosCasa`): se lee al arrancar el túnel. Un error de sintaxis DENTRO de la política lo rechaza ngrok al abrir el túnel: cuenta como falla de conexión y entra en el reintento (`AVISO: ngrok no pudo iniciarse...`), así que probarla antes con la API local del agente.
+  Ejemplo (otra app local, Bita, bajo `/bita` del mismo dominio; el endpoint interno `https://bita.internal` lo publica esa app):
+  ```json
+  "ngrok_traffic_policy": {"on_http_request": [{"name": "bita",
+    "expressions": ["req.url.path == '/bita' || req.url.path.startsWith('/bita/')"],
+    "actions": [
+      {"type": "forward-internal", "config": {"url": "https://bita.internal", "on_error": "continue"}},
+      {"type": "custom-response", "config": {"status_code": 503,
+        "headers": {"content-type": "text/plain; charset=utf-8"}, "body": "Bita no responde"}}]}]}
+  ```
+  Si Bita no responde, `on_error: continue` pasa a la acción siguiente y el visitante recibe 503 «Bita no responde»; el resto del dominio (Fondo) sigue funcionando. Tests: `tests/test_ngrok_reintento.py` (`TestNgrokTrafficPolicy`).
 - ⚠ Túnel caído con Flask vivo: `localhost:<port>` responde pero `:4040/api/tunnels` no → mirar `service.out.log` buscando `ngrok`.
 
 ## Backups (de la base de datos)

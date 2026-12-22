@@ -19,6 +19,7 @@
 | `ngrok_enabled`              | `False`      | Arranca túnel ngrok. Con `first_run: false` + `app_name` sin `DEV` → también cookie de sesión `Secure` (solo viaja por https; ver `CONTEXT_AUTH.md`) |
 | `ngrok_authtoken`            | `""`         | Token ngrok                                  |
 | `ngrok_domain`               | `""`         | Dominio fijo (ej: miller-...)                |
+| `ngrok_traffic_policy`       | `{}`         | Opcional, a mano. Política de tráfico de ngrok (objeto JSON tal cual, ej. rutear `/bita` a otra app local). Vacía/ausente → sin política; tipo inválido → `AVISO:` y túnel sin política. Se aplica al reiniciar el servicio. Detalle y ejemplo: `CONTEXT_DEPLOY.md` (ngrok) |
 | `app_name`                   | `Gastos Casa`| Título. Si contiene `DEV` muestra banner     |
 | `factor_sueldo`              | `0.7`        | Multiplicador para ingresos tipo sueldo      |
 | `lactancia_freezer_meses`    | `6`          | Vida útil freezer (meses desde extracción)   |

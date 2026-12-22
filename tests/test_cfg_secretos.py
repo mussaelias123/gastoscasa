@@ -103,6 +103,7 @@ CLAVES_DE_HOY = {
     'lactancia_recordatorio_hora',
     'ngrok_authtoken',
     'ngrok_domain',
+    'ngrok_traffic_policy',
     'ngrok_enabled',
     'paleta_dark',
     'paleta_light',
