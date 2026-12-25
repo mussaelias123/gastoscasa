@@ -1334,6 +1334,7 @@ a.btn-filtro {
 
 .badge-ingreso { background-color: var(--color-texto-muted); }  /* gris-azulado — ISA 101 */
 .badge-gasto   { background-color: var(--color-texto-muted); }  /* gris neutro — ISA 101 */
+.badge-cambio  { background-color: var(--color-texto-muted); }  /* solo en la vista previa de importar: la tabla guarda ingreso + gasto */
 
 /* Fila de ingreso: fondo verde suave — estado positivo, no alarmante */
 .tabla-gastos tbody tr[data-tipo="ingreso"] {
