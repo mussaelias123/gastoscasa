@@ -27,6 +27,7 @@
 | Escritura atómica de config | `config.py` | `test_config_seguro.py` |
 | Origen de POST, DEV solo local (4 cerrojos), email verificado, cookie `Secure` | `auth.py` | `test_auth_endurecido.py` |
 | Validación de movimientos, `tojson` en gastos fijos | `app.py` | `test_validacion_movimientos.py` |
+| Excel importado: tope descomprimido (zip bomba), filas, validación por fila, todo o nada | `app.py` | `test_importar_excel.py` |
 | Carpeta de backups local | `app.py` | `test_backup_dir.py` |
 | Cabeceras + CSP con nonce + tope 1 MB | `app.py` | `test_cabeceras_seguridad.py` |
 | Scripts inline con nonce, sin `on*=` | `templates/`, `static/*.js` | `test_csp_templates.py` |

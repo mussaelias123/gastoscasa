@@ -52,12 +52,9 @@ CUÁNDO CORRE ESTE CÓDIGO:
 // Función de ordenamiento expuesta para que initFormAjax pueda llamarla
 var ordenarTablaFn = null;
 
-// Categorías disponibles por tipo de movimiento
-var CATEGORIAS = {
-    gasto:   ['No Definido', 'Fijo', 'Comida y bebida', 'Entretenimiento', 'Salud', 'Transporte',
-               'Servicios', 'Ropa', 'Hogar', 'Educación', 'Turismo', 'Cambio', 'Mascotas', 'Familia/Amigos', 'Otros'],
-    ingreso: ['Sueldo', 'Láser', 'Venta', 'Cambio', 'Otros']
-};
+// Categorías por tipo de movimiento. Se definen en app.py (CATEGORIAS) y llegan
+// en el <body> de base.html.
+var CATEGORIAS = JSON.parse(document.body.dataset.categorias);
 
 // Categorías que NO existen en la cuenta personal. Espejo de
 // CATEGORIAS_VEDADAS_PERSONAL en app.py, que es quien manda: acá se sacan del

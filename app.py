@@ -30,12 +30,14 @@
 import sys
 sys.stdout.reconfigure(encoding='utf-8')
 
+import io
 import math
 import os
 import secrets
 import threading
 import time
 import unicodedata
+import zipfile
 from datetime import datetime, timedelta, date
 
 CONFIG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'config.json')
@@ -47,7 +49,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 import re as _re
 from flask import (Flask, render_template, request, redirect, url_for, jsonify,
-                   flash, Response)
+                   flash, Response, send_file)
 # `g` va con alias, igual que `flask_session` más abajo: con una letra sola, el
 # primer `for g in gauges:` de cualquier función la taparía sin avisar.
 from flask import g as flask_g
@@ -1329,6 +1331,16 @@ def _leer_personal_form(form, tipo, categoria):
 # muestra tal cual; ver la convención en CONTEXT_BACKEND.md). El rechazo es
 # TOTAL: ante un campo inválido no se escribe nada en la base.
 
+# Categorías por tipo. ÚNICA definición: de acá salen los desplegables del form
+# y de la edición (viajan a app.js por `<body data-categorias>`), las del popup
+# Categorizar (`_CATEGORIAS_LOTE`) y las del Excel de importar.
+CATEGORIAS = {
+    'gasto':   ('No Definido', 'Fijo', 'Comida y bebida', 'Entretenimiento',
+                'Salud', 'Transporte', 'Servicios', 'Ropa', 'Hogar', 'Educación',
+                'Turismo', 'Cambio', 'Mascotas', 'Familia/Amigos', 'Otros'),
+    'ingreso': ('Sueldo', 'Láser', 'Venta', 'Cambio', 'Otros'),
+}
+
 _MOV_PERSONAS      = ('elias', 'mari')
 _MOV_MONEDAS       = ('ars', 'usd')
 _MOV_TIPOS_ALTA    = ('ingreso', 'gasto', 'cambio')
@@ -1483,9 +1495,11 @@ def _leer_movimiento_form(form, tipos_validos):
             form, 'persona_final', _MOV_PERSONAS, 'Elegí una persona final válida.')
         datos['moneda_final'] = _form_opcion(
             form, 'moneda_final', _MOV_MONEDAS, 'Elegí una moneda final válida.')
-        # Sin monto final (misma moneda: el form esconde el campo) vale el monto.
+        # Sin monto final vale el monto, SOLO con la misma moneda (el form
+        # esconde el campo). Con monedas distintas es obligatorio: si no,
+        # AR$ 150.000 entraban como USD 150.000.
         monto_final = _form_numero(form, 'monto_final', 'el monto final',
-                                   obligatorio=False)
+                                   obligatorio=datos['moneda'] != datos['moneda_final'])
         datos['monto_final'] = datos['monto'] if monto_final is None else monto_final
     else:
         datos['categoria'] = _form_texto(
@@ -1496,6 +1510,109 @@ def _leer_movimiento_form(form, tipos_validos):
         datos['total_cuotas'] = _form_cuotas(form)
 
     return datos
+
+
+def _leer_alta_form(form):
+    """
+    Un alta completa: `_leer_movimiento_form` + checkboxes "Personal" y "En
+    cuotas". Lo comparten /agregar e importar Excel. Agrega `personal` (bool);
+    `total_cuotas` queda en None si no corresponde (cuota destildada, o
+    personal: `gastos_fijos` es del fondo y no tiene persona).
+    """
+    datos = _leer_movimiento_form(form, _MOV_TIPOS_ALTA)
+    datos['personal'] = _leer_personal_form(form, datos['tipo'], datos['categoria'])
+    if datos['personal'] or form.get('cuotas_checkbox') != '1':
+        datos['total_cuotas'] = None
+    return datos
+
+
+def _guardar_movimiento(datos, cfg, conn=None):
+    """
+    Da de alta UN movimiento ya validado (`_leer_alta_form`). ÚNICO camino de
+    alta: lo usan /agregar y, fila por fila, importar Excel.
+
+    Devuelve (movimiento, movimiento2): dicts con lo guardado. movimiento2 =
+    entrada de un cambio; None en gasto/ingreso.
+    `conn`: transacción ajena (ver database._conexion). Las conversiones a USD
+    van ANTES del primer INSERT: sin cotización (ValueError) no queda nada a
+    medias.
+    """
+    fecha, descripcion = datos['fecha'], datos['descripcion']
+    persona, moneda    = datos['persona'], datos['moneda']
+    tipo, monto        = datos['tipo'], datos['monto']
+    es_personal        = datos['personal']
+
+    monto_usd, cotizacion_aplicada = _calcular_monto_usd(monto, moneda, cfg)
+
+    # ── Tipo "cambio": 2 movimientos (salida + entrada), cada uno con SU moneda ──
+    if tipo == 'cambio':
+        persona_final = datos['persona_final']
+        moneda_final  = datos['moneda_final']
+        monto_final   = datos['monto_final']
+        monto_usd_2, cotizacion_2 = _calcular_monto_usd(monto_final, moneda_final, cfg)
+
+        id1 = database.agregar_movimiento(
+            fecha, descripcion, persona, moneda, 'gasto', monto,
+            categoria='Cambio',
+            monto_usd=monto_usd, cotizacion_usd_aplicada=cotizacion_aplicada,
+            personal=es_personal, conn=conn)
+        id2 = database.agregar_movimiento(
+            fecha, descripcion, persona_final, moneda_final, 'ingreso', monto_final,
+            categoria='Cambio',
+            monto_usd=monto_usd_2, cotizacion_usd_aplicada=cotizacion_2,
+            personal=es_personal, conn=conn)
+        return {
+            'id': id1, 'fecha': fecha, 'descripcion': descripcion,
+            'persona': persona, 'moneda': moneda, 'tipo': 'cambio',
+            'monto': monto, 'categoria': 'Cambio', 'costo_envio': 0,
+            'factor_aplicado': None, 'cuota_numero': None, 'cuota_total': None,
+            'personal': es_personal,
+        }, {
+            'id': id2, 'persona': persona_final, 'moneda': moneda_final,
+            'monto': monto_final,
+        }
+
+    # ── Tipo "gasto" o "ingreso" ──
+    categoria    = datos['categoria']
+    total_cuotas = datos['total_cuotas']
+
+    # Factor de sueldo: solo en el fondo. Un sueldo personal no existe
+    # (_leer_personal_form lo rechaza); la condición queda explícita igual
+    # porque es la regla de negocio.
+    factor_aplicado = None
+    if not es_personal and tipo == 'ingreso' and (categoria or '').lower() == 'sueldo':
+        factor_aplicado = cfg.get('factor_sueldo', 0.7)
+
+    cuota_numero = cuota_total = fijo_cuota_id = None
+    if total_cuotas:
+        cuota_numero, cuota_total = 1, total_cuotas
+    elif not es_personal and (categoria or '').lower() == 'fijo':
+        fijo = database.obtener_gasto_fijo_por_descripcion(descripcion, conn=conn)
+        if fijo and fijo['es_cuota']:
+            cuota_numero  = (fijo['cuota_actual'] or 0) + 1
+            cuota_total   = fijo['total_cuotas']
+            fijo_cuota_id = fijo['id']
+
+    nuevo_id = database.agregar_movimiento(
+        fecha, descripcion, persona, moneda, tipo, monto, categoria,
+        datos['costo_envio'], factor_aplicado, cuota_numero, cuota_total,
+        monto_usd, cotizacion_aplicada, personal=es_personal, conn=conn)
+
+    # Acciones post-insert de cuotas
+    if total_cuotas:
+        database.agregar_gasto_fijo_cuotas(descripcion, total_cuotas, conn=conn)
+    elif fijo_cuota_id is not None:
+        database.avanzar_cuota(fijo_cuota_id, conn=conn)
+
+    return {
+        'id': nuevo_id, 'fecha': fecha, 'descripcion': descripcion,
+        'persona': persona, 'moneda': moneda, 'tipo': tipo, 'monto': monto,
+        'categoria': categoria or 'No Definido',
+        'costo_envio': datos['costo_envio'] or 0,
+        'factor_aplicado': factor_aplicado,
+        'cuota_numero': cuota_numero, 'cuota_total': cuota_total,
+        'personal': es_personal,
+    }, None
 
 
 app = Flask(__name__,
@@ -1514,9 +1631,8 @@ app.config['TEMPLATES_AUTO_RELOAD'] = True  # Recargar templates sin reiniciar
 # `rutas_publicas` de auth.py) y lee `request.form`, así que cualquiera, sin
 # login, podía llenar los temporales del servidor con un solo POST gigante.
 #
-# POR QUÉ 1 MB ALCANZA: ninguna ruta de esta app recibe archivos, y lo más
-# grande que viaja es el form de la paleta (~2 KB). Si alguna vez una ruta
-# necesita más (un import, una foto), se sube el tope PARA ESA RUTA con
+# POR QUÉ 1 MB ALCANZA: la única ruta que recibe archivos es la de importar
+# Excel, y 1000 filas pesan ~100 KB. Si alguna vez una ruta necesita más (una foto), se sube el tope PARA ESA RUTA con
 # `request.max_content_length = ...` (Flask ≥ 3.1) y no acá, que es el de todas.
 app.config['MAX_CONTENT_LENGTH'] = 1 * 1024 * 1024
 
@@ -1731,6 +1847,8 @@ def inject_config():
         # para saber, tras un alta personal, si mandar a /personal (es la
         # cuenta propia) o quedarse donde está (se cargó en la del otro).
         'persona_actual': _persona_actual(),
+        # Van en el <body> de base.html; las lee app.js.
+        'categorias_mov': CATEGORIAS,
         # mtime de los estáticos → cache-busting automático: el navegador
         # recarga style.css/app.js cuando cambian, sin Ctrl+F5.
         'static_version': _static_version(),
@@ -3780,156 +3898,25 @@ def api_saldos():
 @app.route('/agregar', methods=['POST'])
 def agregar():
     try:
-        # Todo lo que llega del form se lee y se valida ACÁ, de una vez (ver
-        # _leer_movimiento_form): de acá para abajo no queda nada crudo, y un
+        # Todo lo que llega del form se lee y se valida ACÁ, de una vez: un
         # campo ausente o inválido es un ValueError (400), no un KeyError (500).
-        datos       = _leer_movimiento_form(request.form, _MOV_TIPOS_ALTA)
-        fecha       = datos['fecha']
-        descripcion = datos['descripcion']
-        persona     = datos['persona']   # 'elias' o 'mari'
-        moneda      = datos['moneda']    # 'ars' o 'usd'
-        tipo        = datos['tipo']      # 'ingreso', 'gasto' o 'cambio'
-        monto       = datos['monto']
-
-        # ── Checkbox "Personal" ──────────────────────────────────────────
-        # Tildado → el movimiento va a la cuenta personal de `persona` y no
-        # toca el fondo familiar. Destildado (default) → todo como siempre.
-        # En un "cambio" la categoría la fija el server ('Cambio'), así que
-        # para validar se mira la del form solo cuando no es cambio.
-        es_personal = _leer_personal_form(
-            request.form, tipo,
-            None if tipo == 'cambio' else datos['categoria'])
-
-        # Cotización vigente para calcular monto_usd. Se carga una sola vez por
-        # request, pero cada movimiento usa la suya según su propia moneda.
-        cfg_actual = config.cargar_config(CONFIG_FILE)
-
-        # ── Tipo "cambio": genera 2 movimientos (salida + entrada) ──
-        if tipo == 'cambio':
-            persona_final = datos['persona_final']
-            moneda_final  = datos['moneda_final']
-            monto_final   = datos['monto_final']   # sin monto final = el mismo monto
-
-            # Cada movimiento del cambio se calcula con SU propia moneda. Las
-            # DOS conversiones van antes de los dos INSERT: si la segunda falla
-            # (ValueError por falta de cotización) no queda medio cambio escrito.
-            monto_usd_1, cot_1 = _calcular_monto_usd(monto, moneda, cfg_actual)
-            monto_usd_2, cot_2 = _calcular_monto_usd(monto_final, moneda_final, cfg_actual)
-
-            # Movimiento 1: salida (gasto del origen)
-            id1 = database.agregar_movimiento(
-                fecha, descripcion, persona, moneda, 'gasto', monto,
-                categoria='Cambio',
-                monto_usd=monto_usd_1, cotizacion_usd_aplicada=cot_1,
-                personal=es_personal)
-
-            # Movimiento 2: entrada (ingreso al destino)
-            id2 = database.agregar_movimiento(
-                fecha, descripcion, persona_final, moneda_final, 'ingreso', monto_final,
-                categoria='Cambio',
-                monto_usd=monto_usd_2, cotizacion_usd_aplicada=cot_2,
-                personal=es_personal)
-
-            if request.headers.get('X-Requested-With') == 'XMLHttpRequest':
-                saldos = database.calcular_saldos()
-                return jsonify({
-                    'ok': True,
-                    'personal': es_personal,
-                    'movimiento': {
-                        'id':              id1,
-                        'fecha':           fecha,
-                        'descripcion':     descripcion,
-                        'persona':         persona,
-                        'moneda':          moneda,
-                        'tipo':            'cambio',
-                        'monto':           monto,
-                        'categoria':       'Cambio',
-                        'costo_envio':     0,
-                        'factor_aplicado': None,
-                        'cuota_numero':    None,
-                        'cuota_total':     None,
-                        'personal':        es_personal,
-                    },
-                    'movimiento2': {
-                        'id':              id2,
-                        'persona':         persona_final,
-                        'moneda':          moneda_final,
-                        'monto':           monto_final,
-                    },
-                    'saldos': {k: float(v) for k, v in saldos.items()},
-                })
-
-            mes = request.form.get('mes', '')
-            return redirect(url_for('gastos', mes=mes) if mes else url_for('gastos'))
-
-        # ── Tipo "gasto" o "ingreso": flujo existente ──
-        categoria   = datos['categoria']
-        costo_envio = datos['costo_envio']
-
-        # Factor de sueldo: solo en el fondo. Un sueldo personal no existe
-        # (_leer_personal_form lo rechaza), así que acá nunca se da el caso;
-        # la condición queda explícita igual porque es la regla de negocio.
-        factor_aplicado = None
-        if not es_personal and tipo == 'ingreso' and (categoria or '').lower() == 'sueldo':
-            _cfg_factor = config.cargar_config(CONFIG_FILE)
-            factor_aplicado = _cfg_factor.get('factor_sueldo', 0.7)
-
-        # Lógica de cuotas — solo en el fondo: `gastos_fijos` no tiene persona
-        # ni ámbito, así que una cuota personal ensuciaría el checklist familiar.
-        cuotas_checkbox = (not es_personal) and request.form.get('cuotas_checkbox') == '1'
-        total_cuotas = datos['total_cuotas']
-
-        cuota_numero = None
-        cuota_total = None
-        crear_fijo_cuotas = False
-        fijo_cuota_id = None
-
-        if cuotas_checkbox and total_cuotas:
-            cuota_numero = 1
-            cuota_total = total_cuotas
-            crear_fijo_cuotas = True
-        elif not es_personal and (categoria or '').lower() == 'fijo':
-            fijo = database.obtener_gasto_fijo_por_descripcion(descripcion)
-            if fijo and fijo['es_cuota']:
-                cuota_numero = (fijo['cuota_actual'] or 0) + 1
-                cuota_total = fijo['total_cuotas']
-                fijo_cuota_id = fijo['id']
-
-        # Cálculo de equivalente en USD (ARS/USD según la moneda del movimiento).
-        monto_usd, cotizacion_aplicada = _calcular_monto_usd(monto, moneda, cfg_actual)
-
-        nuevo_id = database.agregar_movimiento(fecha, descripcion, persona, moneda, tipo, monto, categoria, costo_envio, factor_aplicado, cuota_numero, cuota_total, monto_usd, cotizacion_aplicada, personal=es_personal)
-
-        # Acciones post-insert de cuotas
-        if crear_fijo_cuotas:
-            database.agregar_gasto_fijo_cuotas(descripcion, total_cuotas)
-        elif fijo_cuota_id is not None:
-            database.avanzar_cuota(fijo_cuota_id)
+        datos = _leer_alta_form(request.form)
+        movimiento, movimiento2 = _guardar_movimiento(
+            datos, config.cargar_config(CONFIG_FILE))
 
         if request.headers.get('X-Requested-With') == 'XMLHttpRequest':
             saldos = database.calcular_saldos()
-            return jsonify({
+            respuesta = {
                 'ok': True,
                 # `personal` arriba de todo para que el front decida rápido:
                 # una fila personal NO se agrega a la tabla del fondo.
-                'personal': es_personal,
-                'movimiento': {
-                    'id':              nuevo_id,
-                    'fecha':           fecha,
-                    'descripcion':     descripcion,
-                    'persona':         persona,
-                    'moneda':          moneda,
-                    'tipo':            tipo,
-                    'monto':           monto,
-                    'categoria':       categoria or 'No Definido',
-                    'costo_envio':     costo_envio or 0,
-                    'factor_aplicado': factor_aplicado,
-                    'cuota_numero':    cuota_numero,
-                    'cuota_total':     cuota_total,
-                    'personal':        es_personal,
-                },
+                'personal': datos['personal'],
+                'movimiento': movimiento,
                 'saldos': {k: float(v) for k, v in saldos.items()},
-            })
+            }
+            if movimiento2:
+                respuesta['movimiento2'] = movimiento2
+            return jsonify(respuesta)
 
         mes = request.form.get('mes', '')
         return redirect(url_for('gastos', mes=mes) if mes else url_for('gastos'))
@@ -4059,14 +4046,12 @@ def editar(id):
 
 _SIN_CATEGORIA = 'No Definido'
 
-# Lo que ofrece el popup: las categorías de gasto de app.js (CATEGORIAS.gasto)
-# menos tres. 'No Definido' es lo que se está sacando; 'Fijo' mueve el checklist
-# de gastos fijos; 'Cambio' saca el gasto de los totales del Resumen. Esas dos
-# últimas se ponen de a una, con el lápiz.
-_CATEGORIAS_LOTE = (
-    'Comida y bebida', 'Entretenimiento', 'Salud', 'Transporte', 'Servicios',
-    'Ropa', 'Hogar', 'Educación', 'Turismo', 'Mascotas', 'Familia/Amigos', 'Otros',
-)
+# Lo que ofrece el popup: las categorías de gasto menos tres. 'No Definido' es lo
+# que se está sacando; 'Fijo' mueve el checklist de gastos fijos; 'Cambio' saca
+# el gasto de los totales del Resumen. Esas dos últimas se ponen de a una, con
+# el lápiz.
+_CATEGORIAS_LOTE = tuple(c for c in CATEGORIAS['gasto']
+                         if c not in (_SIN_CATEGORIA, 'Fijo', 'Cambio'))
 
 
 def _clave_descripcion(texto):
@@ -4210,6 +4195,369 @@ def api_gastos_categorizar():
     except ValueError as e:
         return jsonify({'ok': False, 'error': str(e)}), 400
     except Exception as e:
+        return jsonify({'ok': False, 'error': str(e)}), 500
+
+
+# =============================================================================
+# IMPORTAR EXCEL — el popup "Bulk import" de /gastos
+# =============================================================================
+#
+# Un Excel = muchos /agregar. Columna = campo del form, mismo nombre, mismos
+# valores: cada fila arma el dict que mandaría el formulario y pasa por
+# `_leer_alta_form` + `_guardar_movimiento`. Regla nueva de alta → va AHÍ, no acá.
+#
+# Previsualizar = importar de verdad en una transacción y deshacerla. Lo que se
+# ve es lo que se carga (cuotas, factor de sueldo), sin una segunda lógica.
+#
+# Todo o nada: una fila con error → no se guarda ninguna.
+
+_IMPORTAR_FILAS_MAX = 1000
+_IMPORTAR_DESCOMPRIMIDO_MAX = 20 * 1024 * 1024   # un .xlsx es un zip: 1 MB puede inflar a GB
+_IMPORTAR_HOJA = 'movimientos'
+
+# (columna, obligatoria, valores, qué va, ejemplo). ORDEN = el de la plantilla.
+_IMPORTAR_COLUMNAS = (
+    ('fecha', 'sí', 'fecha', 'Día del movimiento.', date(2026, 9, 15)),
+    ('descripcion', 'sí', f'texto, hasta {_MOV_DESC_MAX} letras',
+     'Con categoria Fijo: el mismo nombre que tiene el gasto fijo.', 'Supermercado'),
+    ('tipo', 'sí', ', '.join(_MOV_TIPOS_ALTA),
+     'cambio = pasar plata de una moneda o persona a otra.', 'gasto'),
+    ('moneda', 'sí', ', '.join(_MOV_MONEDAS), 'ars = pesos, usd = dólares.', 'ars'),
+    ('monto', 'sí', 'número, sin signo',
+     'Siempre positivo: si suma o resta lo dice el tipo. El equivalente en '
+     'dólares usa la cotización del momento de importar, no la de la fecha.', 15000.50),
+    ('categoria', 'sí (en cambio: vacía)', 'las del desplegable, según el tipo',
+     'Elegir primero el tipo.', 'Comida y bebida'),
+    ('persona', 'sí', ', '.join(_MOV_PERSONAS), 'De quién es el movimiento.', 'mari'),
+    ('personal', 'no', '0, 1',
+     '1 = va a la cuenta personal de esa persona. 0 o vacía = fondo familiar.', 0),
+    ('costo_envio', 'no', 'número', 'Solo gasto.', None),
+    ('total_cuotas', 'no', f'entero, 1 a {_MOV_CUOTAS_MAX}',
+     'Solo gasto en cuotas: carga la cuota 1 y crea el gasto fijo. El monto es '
+     'el de una cuota.', None),
+    ('persona_final', 'solo en cambio', ', '.join(_MOV_PERSONAS), 'Quién recibe.', None),
+    ('moneda_final', 'solo en cambio', ', '.join(_MOV_MONEDAS), 'En qué moneda recibe.', None),
+    ('monto_final', 'solo en cambio entre monedas', 'número', 'Cuánto recibe.', None),
+)
+_IMPORTAR_NOMBRES     = tuple(c[0] for c in _IMPORTAR_COLUMNAS)
+_IMPORTAR_OBLIGATORIAS = ('fecha', 'descripcion', 'tipo', 'moneda', 'monto',
+                          'categoria', 'persona')
+_IMPORTAR_NUMERICAS   = ('monto', 'costo_envio', 'total_cuotas', 'monto_final')
+
+# Columnas que en cada tipo van vacías. /agregar las ignora (el form las
+# esconde); acá llena = error, porque casi seguro está mal el tipo.
+_IMPORTAR_FINALES = ('persona_final', 'moneda_final', 'monto_final')
+_IMPORTAR_NO_VAN = {
+    'gasto':   _IMPORTAR_FINALES,
+    'ingreso': ('costo_envio', 'total_cuotas') + _IMPORTAR_FINALES,
+    'cambio':  ('categoria', 'costo_envio', 'total_cuotas'),
+}
+
+
+def _plantilla_importar():
+    """El .xlsx vacío, en un BytesIO. Se genera: siempre al día con las categorías."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+    from openpyxl.worksheet.datavalidation import DataValidation
+
+    libro  = Workbook()
+    hoja   = libro.active
+    hoja.title = _IMPORTAR_HOJA
+    ayuda  = libro.create_sheet('Explicaciones')
+    listas = libro.create_sheet('Listas')
+    listas.sheet_state = 'hidden'
+
+    fuente  = Font(bold=True, color='FFFFFF')
+    oscuro  = PatternFill('solid', fgColor='1F4E78')   # obligatorias
+    claro   = PatternFill('solid', fgColor='7F7F7F')   # opcionales
+    anchos  = {'descripcion': 38, 'categoria': 18}
+    letra   = {n: get_column_letter(i) for i, n in enumerate(_IMPORTAR_NOMBRES, 1)}
+    ultima  = _IMPORTAR_FILAS_MAX + 1
+
+    # Hoja 1: solo encabezados. Sin filas de ejemplo: se importarían.
+    for nombre in _IMPORTAR_NOMBRES:
+        celda = hoja[f'{letra[nombre]}1']
+        celda.value, celda.font = nombre, fuente
+        celda.fill = oscuro if nombre in _IMPORTAR_OBLIGATORIAS else claro
+        columna = hoja.column_dimensions[letra[nombre]]
+        columna.width = anchos.get(nombre, 14)
+        if nombre == 'fecha':
+            columna.number_format = 'dd/mm/yyyy'
+        elif nombre in ('monto', 'costo_envio', 'monto_final'):
+            columna.number_format = '#,##0.00'
+    hoja.freeze_panes = 'A2'
+
+    for i, tipo in enumerate(('gasto', 'ingreso'), 1):
+        for fila, categoria in enumerate(CATEGORIAS[tipo], 1):
+            listas.cell(fila, i, categoria)
+
+    def validar(nombres, mensaje, **regla):
+        dv = DataValidation(allow_blank=True, showErrorMessage=True,
+                            errorTitle='Valor no válido', error=mensaje, **regla)
+        for n in nombres:
+            dv.add(f'{letra[n]}2:{letra[n]}{ultima}')
+        hoja.add_data_validation(dv)
+
+    def lista(*valores):
+        return {'type': 'list', 'formula1': '"' + ','.join(valores) + '"'}
+
+    validar(['tipo'], 'Elegí un tipo de la lista.', **lista(*_MOV_TIPOS_ALTA))
+    validar(['moneda', 'moneda_final'], 'Elegí ars o usd.', **lista(*_MOV_MONEDAS))
+    validar(['persona', 'persona_final'], 'Elegí elias o mari.', **lista(*_MOV_PERSONAS))
+    validar(['personal'], '1 = cuenta personal, 0 = fondo familiar.', **lista('0', '1'))
+    n_gasto, n_ingreso = len(CATEGORIAS['gasto']), len(CATEGORIAS['ingreso'])
+    validar(['categoria'], 'Elegí una categoría de la lista (depende del tipo).',
+            type='list',
+            formula1=f'IF(${letra["tipo"]}2="ingreso",Listas!$B$1:$B${n_ingreso},'
+                     f'Listas!$A$1:$A${n_gasto})')
+    validar(['fecha'], 'Tiene que ser una fecha.', type='date', operator='between',
+            formula1=f'DATE({_MOV_ANIOS[0]},1,1)', formula2=f'DATE({_MOV_ANIOS[1]},12,31)')
+    validar(['monto', 'costo_envio', 'monto_final'], 'Tiene que ser un número, sin signo.',
+            type='decimal', operator='greaterThanOrEqual', formula1='0')
+    validar(['total_cuotas'], f'Un entero entre 1 y {_MOV_CUOTAS_MAX}.', type='whole',
+            operator='between', formula1='1', formula2=str(_MOV_CUOTAS_MAX))
+
+    ayuda.append(('columna', 'obligatoria', 'valores', 'qué va', 'ejemplo'))
+    for fila in _IMPORTAR_COLUMNAS:
+        ayuda.append(fila)
+    ayuda.append(())
+    ayuda.append((f'Los datos van en la hoja "{_IMPORTAR_HOJA}", un movimiento por fila '
+                  f'(hasta {_IMPORTAR_FILAS_MAX}). No cambies los nombres de las columnas.',))
+    for ancho, col in zip((16, 28, 34, 70, 18), 'ABCDE'):
+        ayuda.column_dimensions[col].width = ancho
+    for celda in ayuda[1]:
+        celda.font, celda.fill = fuente, oscuro
+    for fila in ayuda.iter_rows(min_row=2, max_row=len(_IMPORTAR_COLUMNAS) + 1):
+        for celda in fila:
+            celda.alignment = Alignment(wrap_text=True, vertical='top', horizontal='left')
+            if isinstance(celda.value, date):
+                celda.number_format = 'dd/mm/yyyy'
+
+    salida = io.BytesIO()
+    libro.save(salida)
+    salida.seek(0)
+    return salida
+
+
+def _leer_excel_importar(archivo):
+    """
+    .xlsx → [(número de fila en Excel, {columna: valor crudo})], sin las filas
+    vacías. ValueError si el archivo entero no sirve (no es Excel, falta una
+    columna, sobra una desconocida, sin filas, demasiadas).
+    """
+    from openpyxl import load_workbook
+
+    datos = io.BytesIO(archivo.read())
+    try:
+        with zipfile.ZipFile(datos) as z:
+            descomprimido = sum(i.file_size for i in z.infolist())
+    except zipfile.BadZipFile:
+        raise ValueError('El archivo tiene que ser un Excel .xlsx.') from None
+    if descomprimido > _IMPORTAR_DESCOMPRIMIDO_MAX:
+        raise ValueError('El Excel es demasiado grande.')
+
+    try:
+        # data_only: el resultado de las fórmulas, no el texto de la fórmula.
+        libro = load_workbook(datos, read_only=True, data_only=True)
+        hoja = (libro[_IMPORTAR_HOJA] if _IMPORTAR_HOJA in libro.sheetnames
+                else libro.worksheets[0])
+        hoja.reset_dimensions()   # hay programas que la declaran mal y se perderían filas
+        filas = [(n, f) for n, f in enumerate(hoja.iter_rows(values_only=True), 1)
+                 if any(v is not None and str(v).strip() for v in f)]
+    except Exception:
+        raise ValueError('No se pudo leer el Excel. Usá el template.') from None
+
+    if not filas or filas[0][0] != 1:
+        raise ValueError('La primera fila tiene que ser la de los nombres de las columnas.')
+    encabezado = [str(v).strip() if v is not None else '' for v in filas[0][1]]
+    nombres = [n for n in encabezado if n]
+    faltan  = [n for n in _IMPORTAR_OBLIGATORIAS if n not in nombres]
+    sobran  = [n for n in nombres if n not in _IMPORTAR_NOMBRES]
+    if faltan:
+        raise ValueError('Faltan columnas: ' + ', '.join(faltan) + '. Usá el template.')
+    if sobran:
+        raise ValueError('Hay columnas que no existen: ' + ', '.join(sobran) + '.')
+    if len(set(nombres)) != len(nombres):
+        raise ValueError('Hay columnas repetidas.')
+
+    # Solo las columnas con nombre: una nota suelta al costado no es un movimiento.
+    salida = []
+    for n, fila in filas[1:]:
+        crudo = {c: v for c, v in zip(encabezado, fila)
+                 if c and v is not None and str(v).strip()}
+        if crudo:
+            salida.append((n, crudo))
+    if not salida:
+        raise ValueError('El Excel no tiene movimientos cargados.')
+    if len(salida) > _IMPORTAR_FILAS_MAX:
+        raise ValueError(f'Son {len(salida)} movimientos: el máximo es '
+                         f'{_IMPORTAR_FILAS_MAX} por archivo.')
+    return salida
+
+
+def _celda_importar(valor):
+    """Valor de una celda → el texto que mandaría el formulario."""
+    if valor is None:
+        return ''
+    if isinstance(valor, date):                 # datetime también es date
+        return valor.isoformat()[:10]
+    if isinstance(valor, float) and valor.is_integer():
+        valor = int(valor)
+    return str(valor)
+
+
+def _leer_fila_importar(crudo):
+    """
+    Una fila → datos validados, con `_leer_alta_form`. Encima, lo que en
+    pantalla garantiza el form (desplegables, campos escondidos) y en una celda
+    no lo garantiza nadie. ValueError con el motivo.
+    """
+    for columna in _IMPORTAR_NUMERICAS:
+        valor = crudo.get(columna)
+        # Texto no: "1.234" escrito como texto se leería 1,234.
+        if valor is not None and (isinstance(valor, bool)
+                                  or not isinstance(valor, (int, float))):
+            raise ValueError(f'{columna} tiene que ser un número, no un texto.')
+
+    form = {n: _celda_importar(crudo.get(n)) for n in _IMPORTAR_NOMBRES}
+    if form['personal'] not in ('', '0', '1'):
+        raise ValueError('personal tiene que ser 0 o 1.')
+    form['cuotas_checkbox'] = '1' if form['total_cuotas'] else ''
+
+    datos = _leer_alta_form(form)
+    tipo = datos['tipo']
+    for columna in _IMPORTAR_NO_VAN[tipo]:
+        if form[columna]:
+            raise ValueError(f'{columna} no va en un movimiento de tipo {tipo}.')
+    if datos['personal'] and form['total_cuotas']:
+        raise ValueError('Las cuotas son del fondo familiar: no van en un movimiento personal.')
+    if tipo != 'cambio':
+        if not datos['categoria']:
+            raise ValueError('Falta la categoría.')
+        if datos['categoria'] not in CATEGORIAS[tipo]:
+            raise ValueError(f'La categoría "{datos["categoria"]}" no existe para un {tipo}.')
+    return datos
+
+
+def _fmt_monto(monto, moneda):
+    return fmt_ars(monto) if moneda == 'ars' else fmt_usd(monto)
+
+
+def _detalle_importar(mov, mov2):
+    """Lo que no entra en las columnas de la vista previa, en frases cortas."""
+    detalle = []
+    if mov2:
+        nombre = 'Elías' if mov2['persona'] == 'elias' else 'Mari'
+        detalle.append(f'→ {nombre} recibe {_fmt_monto(mov2["monto"], mov2["moneda"])}')
+    if mov['personal']:
+        detalle.append('Cuenta personal')
+    if mov['factor_aplicado'] is not None:
+        entra = _fmt_monto(mov['monto'] * mov['factor_aplicado'], mov['moneda'])
+        detalle.append(f'Al fondo entran {entra} (× {mov["factor_aplicado"]})')
+    if mov['costo_envio']:
+        detalle.append(f'Envío {_fmt_monto(mov["costo_envio"], mov["moneda"])}')
+    if mov['cuota_numero']:
+        detalle.append(f'Cuota {mov["cuota_numero"]}/{mov["cuota_total"]}')
+    return detalle
+
+
+def _importar_movimientos(filas, escribir):
+    """
+    Pasa todas las filas por el alta normal en UNA transacción. Commit solo si
+    `escribir` y ninguna falló; si no, se deshace. Devuelve lo que muestra la
+    vista previa: {'filas', 'errores', 'repetidos', 'totales'}.
+    """
+    cfg = config.cargar_config(CONFIG_FILE)
+    yo  = _persona_actual(cfg)
+    salida, errores, repetidos, totales = [], 0, 0, {}
+    conn = database.conectar()
+    try:
+        for n, crudo in filas:
+            try:
+                datos = _leer_fila_importar(crudo)
+                # Repetido = aviso, no error: dos gastos iguales el mismo día
+                # existen. Contra la cuenta personal del OTRO no se avisa: sería
+                # contarle a uno qué cargó el otro (ver _es_ajeno).
+                repetido = (
+                    not (datos['personal'] and datos['persona'] != yo)
+                    and database.existe_movimiento_igual(
+                        datos['fecha'], datos['descripcion'], datos['persona'],
+                        datos['moneda'],
+                        'gasto' if datos['tipo'] == 'cambio' else datos['tipo'],
+                        datos['monto'], datos['personal'], conn=conn))
+                mov, mov2 = _guardar_movimiento(datos, cfg, conn=conn)
+            except ValueError as e:
+                errores += 1
+                fila = {c: _celda_importar(crudo.get(c)) for c in
+                        ('fecha', 'descripcion', 'persona', 'moneda', 'tipo',
+                         'categoria', 'monto')}
+                salida.append(dict(fila, fila=n, error=str(e), repetido=False, detalle=[],
+                                   fecha=fmt_fecha(fila['fecha'])))
+                continue
+
+            repetidos += repetido
+            if mov['tipo'] != 'cambio':
+                clave = (mov['tipo'], mov['moneda'])
+                totales[clave] = totales.get(clave, 0) + mov['monto']
+            salida.append({
+                'fila': n, 'error': None, 'repetido': repetido,
+                'fecha': fmt_fecha(mov['fecha']), 'descripcion': mov['descripcion'],
+                'persona': mov['persona'], 'moneda': mov['moneda'], 'tipo': mov['tipo'],
+                'categoria': mov['categoria'],
+                'monto': _fmt_monto(mov['monto'], mov['moneda']),
+                'detalle': _detalle_importar(mov, mov2),
+            })
+        if escribir and not errores:
+            conn.commit()
+        else:
+            conn.rollback()
+    finally:
+        conn.close()   # sin commit, cerrar también deshace
+
+    return {
+        'filas': salida, 'errores': errores, 'repetidos': repetidos,
+        'totales': [f'{nombre}: ' + ' + '.join(
+                        _fmt_monto(totales[tipo, m], m) for m in _MOV_MONEDAS
+                        if (tipo, m) in totales)
+                    for tipo, nombre in (('gasto', 'Gastos'), ('ingreso', 'Ingresos'))
+                    if any(t == tipo for t, _ in totales)],
+    }
+
+
+@app.route('/descargar/template-gastos.xlsx')
+def descargar_template_gastos():
+    respuesta = send_file(
+        _plantilla_importar(), as_attachment=True,
+        download_name='nucleo-importar-movimientos.xlsx',
+        mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    respuesta.headers['Cache-Control'] = 'no-store'
+    return respuesta
+
+
+@app.route('/api/gastos/importar', methods=['POST'])
+def api_gastos_importar():
+    """
+    Form multipart: `archivo` (.xlsx) y `confirmar` ('1' = guardar; si no, vista
+    previa). Con errores no guarda nada: `importados` = 0 y vuelve la misma
+    vista previa con los motivos.
+    """
+    try:
+        archivo = request.files.get('archivo')
+        if archivo is None:
+            raise ValueError('Elegí un archivo Excel.')
+        filas = _leer_excel_importar(archivo)
+        resultado = _importar_movimientos(filas, escribir=False)
+        importados = 0
+        if request.form.get('confirmar') == '1' and not resultado['errores']:
+            hacer_backup_db('manual', 'antes de importar excel')
+            resultado = _importar_movimientos(filas, escribir=True)
+            importados = 0 if resultado['errores'] else len(filas)
+        return jsonify({'ok': True, 'importados': importados, **resultado})
+    except ValueError as e:
+        return jsonify({'ok': False, 'error': str(e)}), 400
+    except Exception as e:
+        log(f'ERROR: importar Excel: {e}')
         return jsonify({'ok': False, 'error': str(e)}), 500
 
 

@@ -775,6 +775,57 @@ button.cat-toggle:hover { background: var(--color-fondo); color: var(--color-tex
   .cat-fila .cat-accion { grid-area: accion; }
 }
 
+/* ── Popup "Bulk import" de /gastos (static/importar.js) ────────────────────
+   Marco y títulos: los .cat-* de arriba. Propio: la barra de pasos y la grilla
+   de la vista previa, compartida por títulos y filas. */
+.imp-pasos {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.7rem 1rem;
+  border-bottom: 1px solid var(--color-borde);
+}
+.imp-nombre { font-size: 0.8rem; color: var(--color-texto-muted); overflow-wrap: anywhere; }
+
+.imp-fila {
+  display: grid;
+  grid-template-columns: 2.25rem 5.5rem minmax(0, 1fr) 11rem 8.5rem 8.5rem;
+  align-items: center;
+  column-gap: 0.6rem;
+  padding: 0.4rem 1rem;
+  border-bottom: 1px solid var(--color-borde);
+  border-left: 3px solid transparent;
+  font-size: 0.85rem;
+}
+.imp-fila[hidden] { display: none; }
+.imp-numero { color: var(--color-texto-muted); font-variant-numeric: tabular-nums; }
+.imp-desc, .imp-categoria { overflow-wrap: anywhere; }
+.imp-info { display: flex; flex-wrap: wrap; gap: 0.25rem; }
+.imp-monto { text-align: right; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.imp-nota { display: block; font-size: 0.75rem; color: var(--color-texto-muted); }
+.imp-motivo { color: var(--color-peligro); font-weight: 600; }
+.imp-repetida { border-left-color: var(--color-alerta); }
+.imp-con-error { border-left-color: var(--color-peligro); background: var(--color-peligro-suave); }
+
+@media (max-width: 640px) {
+  .imp-fila {
+    grid-template-columns: 1.75rem minmax(0, 1fr) auto;
+    grid-template-areas: "numero desc  monto"
+                         ".      info  fecha"
+                         ".      categoria categoria";
+    row-gap: 0.25rem;
+    padding: 0.5rem 0.6rem;
+  }
+  .imp-fila.cat-titulos { display: none; }
+  .imp-numero    { grid-area: numero; align-self: start; }
+  .imp-desc      { grid-area: desc; }
+  .imp-monto     { grid-area: monto; }
+  .imp-info      { grid-area: info; }
+  .imp-fecha     { grid-area: fecha; text-align: right; font-size: 0.75rem; }
+  .imp-categoria { grid-area: categoria; font-size: 0.75rem; }
+}
+
 .tarjeta {
   background-color: var(--color-superficie);
   border-radius: var(--radio-borde);
@@ -1052,6 +1103,15 @@ button.cat-toggle:hover { background: var(--color-fondo); color: var(--color-tex
   font-size: 1.05rem;
   color: var(--color-texto);
 }
+
+/* Título + botón "Bulk import" (/gastos). El margen pasa del título a la barra. */
+.carga-rapida-cabecera {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 0.6rem;
+}
+.carga-rapida .carga-rapida-cabecera .carga-rapida-titulo { margin: 0; }
 
 /* Fila de campos en una sola línea */
 .form-rapido-fila {
