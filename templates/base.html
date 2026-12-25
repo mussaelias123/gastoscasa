@@ -184,8 +184,11 @@ Cada página hija define su propio {% block contenido %}.
    sale `data-push-vapid=""`. `dataset.pushVapid` da `''` —falso—, que es
    exactamente la señal de "push no configurado": el código de suscripción
    (etapas 5 en adelante) mira eso y ni ofrece la función. Un atributo vacío
-   no cambia el HTML en nada más. #}
-<body data-push-vapid="{{ cfg.push_vapid_publica | default('', true) }}"{% if cfg and cfg.app_name and 'DEV' in cfg.app_name %} class="has-dev-banner"{% endif %}>
+   no cambia el HTML en nada más.
+
+   `data-categorias`: CATEGORIAS de app.py, para los desplegables de app.js.
+   Comilla SIMPLE sí o sí: `tojson` escapa la simple y deja las dobles. #}
+<body data-push-vapid="{{ cfg.push_vapid_publica | default('', true) }}" data-categorias='{{ categorias_mov | tojson }}'{% if cfg and cfg.app_name and 'DEV' in cfg.app_name %} class="has-dev-banner"{% endif %}>
 
   {% if cfg and cfg.app_name and 'DEV' in cfg.app_name %}
   <div id="dev-banner">⚙ APP — MODO DESARROLLO</div>

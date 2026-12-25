@@ -335,7 +335,8 @@ después de 10 altas iguales, y que esas 10 no escriban.
 | `inicializar_db()` | None | Idempotente. Llamar al boot |
 | `calcular_saldos(hasta=None)` | `dict` con 8 claves | **Solo el fondo** (`personal = 0`, filtro fijo). `hasta='YYYY-MM-DD'` → saldos ≤ esa fecha (inclusive). `None` = toda la DB |
 | `obtener_movimientos(..., ambito='fondo')` | `(filas, total)` | Filtros: persona, moneda, mes. `ambito`: `fondo` (default, `personal=0`) \| `personal` \| `todos`; otro valor → ValueError. El SELECT devuelve también `personal` |
-| `agregar_movimiento(..., personal=0)` | `id` nuevo | 14 parámetros — ver firma |
+| `agregar_movimiento(..., personal=0, conn=None)` | `id` nuevo | Ver firma. `conn` = transacción ajena (`_conexion`): sin commit ni cierre. Igual en las 3 de gastos fijos que lo reciben |
+| `existe_movimiento_igual(..., conn=None)` | bool | Mismo día, descripción (sin mayúsculas), persona, moneda, tipo, monto y bolsillo. Aviso de repetidos al importar Excel |
 | `eliminar_movimiento(id)` | None | |
 | `obtener_movimiento(id)` | `Row` o None | Sin filtro de ámbito: es por id |
 | `obtener_gastos_sin_categoria()` / `obtener_historial_categorias()` | filas | Popup "Categorizar". Solo gastos `personal=0`. Sin categoría = `NULL` \| vacía \| `No Definido` (`_SQL_CATEGORIA_EFECTIVA`) |
@@ -347,9 +348,9 @@ después de 10 altas iguales, y que esas 10 no escriban.
 | `agregar_gasto_fijo(desc)` | id | |
 | `editar_gasto_fijo(id, ...)` | None | |
 | `eliminar_gasto_fijo(id)` | None | |
-| `agregar_gasto_fijo_cuotas(d, n)` | id | Marca `es_cuota=1` |
-| `obtener_gasto_fijo_por_descripcion(desc)` | `Row` o None | |
-| `avanzar_cuota(fijo_id)` | None | Incrementa `cuota_actual` |
+| `agregar_gasto_fijo_cuotas(d, n, conn=None)` | id | Marca `es_cuota=1` |
+| `obtener_gasto_fijo_por_descripcion(desc, conn=None)` | `Row` o None | |
+| `avanzar_cuota(fijo_id, conn=None)` | cuota nueva o None | Incrementa `cuota_actual` |
 | `verificar_gastos_fijos(mes)` | `list` | Pendientes para el mes |
 | `obtener_actividades(incluir_terminadas=True)` | `list[Row]` | Orden por `nombre` |
 | `obtener_actividad(id)` | `Row` o None | |

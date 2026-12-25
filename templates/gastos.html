@@ -23,7 +23,11 @@
 
 {# ── FORMULARIO RÁPIDO DE CARGA (partial compartido con el Inicio) ────────── #}
 <div class="carga-rapida">
-  <h2 class="carga-rapida-titulo">➕ Nuevo movimiento</h2>
+  <div class="carga-rapida-cabecera">
+    <h2 class="carga-rapida-titulo">➕ Nuevo movimiento</h2>
+    <button id="btn-importar" class="btn-filtro" type="button" aria-haspopup="dialog"
+            title="Cargar muchos movimientos desde un Excel">Bulk import</button>
+  </div>
 
   {% include '_form_movimiento.html' %}
 </div>
@@ -237,6 +241,37 @@
   </div>
 </div>
 
+{# Popup "Bulk import": muchos movimientos desde un Excel. Reusa el marco .cat-*
+   del popup de arriba; las filas las arma static/importar.js. #}
+<div id="modal-importar" class="modal-fondo" hidden>
+  <div class="tarjeta cat-caja" role="dialog" aria-modal="true" aria-labelledby="imp-titulo">
+    <div class="cat-cabecera">
+      <h3 id="imp-titulo">Bulk import</h3>
+      <span class="cat-contador" id="imp-resumen" aria-live="polite"></span>
+      <button type="button" class="btn btn-acento" id="imp-importar" hidden>Importar</button>
+      <button type="button" class="cat-cerrar" id="imp-cerrar" title="Cerrar" aria-label="Cerrar">✕</button>
+    </div>
+    <div class="imp-pasos">
+      <a class="btn-filtro" href="{{ url_for('descargar_template_gastos') }}" download>⬇ Descargar template</a>
+      <button type="button" class="btn-filtro" id="imp-elegir">⬆ Elegir Excel</button>
+      <input type="file" id="imp-archivo" accept=".xlsx" hidden>
+      <span class="imp-nombre" id="imp-nombre"></span>
+    </div>
+    <p class="cat-error" id="imp-error" role="alert" hidden></p>
+    <div class="cat-cuerpo">
+      <div class="imp-fila cat-titulos" id="imp-titulos" hidden>
+        <span title="Número de fila en el Excel">Fila</span>
+        <span>Fecha</span>
+        <span>Descripción</span>
+        <span></span>
+        <span>Categoría</span>
+        <span class="imp-monto">Monto</span>
+      </div>
+      <div id="imp-lista"></div>
+    </div>
+  </div>
+</div>
+
 {% endblock %}
 
 {% block scripts %}
@@ -244,4 +279,5 @@
   var GASTOS_FIJOS = {{ gastos_fijos_json | tojson }};
 </script>
 <script src="{{ url_for('static', filename='categorizar.js') }}?v={{ static_version }}"></script>
+<script src="{{ url_for('static', filename='importar.js') }}?v={{ static_version }}"></script>
 {% endblock %}

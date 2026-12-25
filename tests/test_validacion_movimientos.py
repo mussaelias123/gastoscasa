@@ -457,6 +457,14 @@ class TestAgregaAcepta(BaseMovimientos):
         self.assertEqual(entrada['monto'], salida['monto'])
         self.assertEqual(entrada['monto'], 5000.0)
 
+    def test_un_cambio_de_moneda_sin_monto_final_se_rechaza(self):
+        """Antes guardaba AR$ 150.000 como USD 150.000."""
+        for vacio in (None, ''):
+            r = self.post_agregar(datos=_form_cambio(monto_final=vacio))
+            self.assertEqual(r.status_code, 400)
+            self.assertIn('Falta el monto final', r.get_json()['error'])
+        self.assertEqual(self.filas(), [])
+
     def test_un_cambio_ignora_categoria_envio_y_cuotas(self):
         """
         En un cambio la categoria la fija el server y envio/cuotas no se usan:

@@ -37,6 +37,7 @@
 # =============================================================================
 
 import sqlite3    # Librería estándar de Python para SQLite (ya viene incluida)
+from contextlib import contextmanager
 import os         # Para trabajar con rutas de archivos
 import re         # Para validar el formato de fecha en calcular_saldos(hasta)
 import datetime   # Para timestamps ISO en actividades (creado/actualizado/registrado)
@@ -113,6 +114,25 @@ def conectar():
     conn.row_factory = sqlite3.Row
 
     return conn
+
+
+@contextmanager
+def _conexion(conn=None):
+    """
+    Conexión para UNA operación de escritura.
+      conn=None → abre propia, commit al salir, cierra.
+      conn dada → la usa tal cual, SIN commit ni cierre: la transacción es de
+                  quien llama (importar Excel: entran todas las filas o ninguna).
+    """
+    if conn is not None:
+        yield conn
+        return
+    propia = conectar()
+    try:
+        yield propia
+        propia.commit()
+    finally:
+        propia.close()
 
 
 # =============================================================================
@@ -834,7 +854,7 @@ def obtener_movimientos(persona=None, moneda=None, pagina=None, por_pagina=20, m
 #   INSERT INTO movimientos (fecha, descripcion, persona, moneda, tipo, monto)
 #   VALUES ('2024-03-15', 'Sueldo', 'elias', 'ars', 'ingreso', 500000.0)
 #
-def agregar_movimiento(fecha, descripcion, persona, moneda, tipo, monto, categoria=None, costo_envio=None, factor_aplicado=None, cuota_numero=None, cuota_total=None, monto_usd=None, cotizacion_usd_aplicada=None, personal=0):
+def agregar_movimiento(fecha, descripcion, persona, moneda, tipo, monto, categoria=None, costo_envio=None, factor_aplicado=None, cuota_numero=None, cuota_total=None, monto_usd=None, cotizacion_usd_aplicada=None, personal=0, conn=None):
     """
     Inserta un nuevo movimiento en la base de datos.
 
@@ -846,21 +866,27 @@ def agregar_movimiento(fecha, descripcion, persona, moneda, tipo, monto, categor
     personal: 0 = fondo familiar (default, comportamiento de siempre),
               1 = cuenta personal de `persona`. La validación de qué combina
               con qué (un personal nunca lleva factor ni cuotas) vive en app.py.
-    """
-    conn = conectar()
-    cursor = conn.cursor()
 
-    cursor.execute('''
-        INSERT INTO movimientos (fecha, descripcion, persona, moneda, tipo, monto, categoria, costo_envio, factor_aplicado, cuota_numero, cuota_total, monto_usd, cotizacion_usd_aplicada, personal)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ''', (fecha, descripcion, persona, moneda, tipo, monto, categoria, costo_envio, factor_aplicado, cuota_numero, cuota_total, monto_usd, cotizacion_usd_aplicada, 1 if personal else 0))
+    conn: transacción ajena (ver _conexion).
+    """
+    with _conexion(conn) as c:
+        return c.execute('''
+            INSERT INTO movimientos (fecha, descripcion, persona, moneda, tipo, monto, categoria, costo_envio, factor_aplicado, cuota_numero, cuota_total, monto_usd, cotizacion_usd_aplicada, personal)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ''', (fecha, descripcion, persona, moneda, tipo, monto, categoria, costo_envio, factor_aplicado, cuota_numero, cuota_total, monto_usd, cotizacion_usd_aplicada, 1 if personal else 0)).lastrowid
     # Los ? se reemplazan en orden con los valores de la tupla.
     # Esto evita SQL Injection: nunca armar el string SQL con format() o +
 
-    conn.commit()   # Sin commit(), el INSERT no se guarda permanentemente
-    nuevo_id = cursor.lastrowid
-    conn.close()
-    return nuevo_id
+
+def existe_movimiento_igual(fecha, descripcion, persona, moneda, tipo, monto, personal, conn=None):
+    """True si ya hay un movimiento con los mismos datos en el mismo bolsillo."""
+    with _conexion(conn) as c:
+        return c.execute('''
+            SELECT 1 FROM movimientos
+            WHERE fecha = ? AND LOWER(descripcion) = LOWER(?) AND persona = ?
+              AND moneda = ? AND tipo = ? AND ABS(monto - ?) < 0.005 AND personal = ?
+            LIMIT 1
+        ''', (fecha, descripcion, persona, moneda, tipo, monto, 1 if personal else 0)).fetchone() is not None
 
 
 # =============================================================================
@@ -1194,46 +1220,36 @@ def eliminar_gasto_fijo(id):
     conn.close()
 
 
-def agregar_gasto_fijo_cuotas(descripcion, total_cuotas):
+def agregar_gasto_fijo_cuotas(descripcion, total_cuotas, conn=None):
     """Crea un gasto fijo de tipo cuota (es_cuota=1), con cuota_actual=1."""
-    conn = conectar()
-    cursor = conn.cursor()
-    cursor.execute(
-        'INSERT INTO gastos_fijos (descripcion, activo, es_cuota, total_cuotas, cuota_actual) VALUES (?, 1, 1, ?, 1)',
-        (descripcion, total_cuotas)
-    )
-    conn.commit()
-    nuevo_id = cursor.lastrowid
-    conn.close()
-    return nuevo_id
+    with _conexion(conn) as c:
+        return c.execute(
+            'INSERT INTO gastos_fijos (descripcion, activo, es_cuota, total_cuotas, cuota_actual) VALUES (?, 1, 1, ?, 1)',
+            (descripcion, total_cuotas)
+        ).lastrowid
 
 
-def obtener_gasto_fijo_por_descripcion(descripcion):
+def obtener_gasto_fijo_por_descripcion(descripcion, conn=None):
     """Retorna el gasto fijo activo que coincide con la descripción (case-insensitive), o None."""
-    conn = conectar()
-    fijo = conn.execute(
-        'SELECT * FROM gastos_fijos WHERE LOWER(descripcion) = LOWER(?) AND activo = 1 LIMIT 1',
-        (descripcion,)
-    ).fetchone()
-    conn.close()
-    return fijo
+    with _conexion(conn) as c:
+        return c.execute(
+            'SELECT * FROM gastos_fijos WHERE LOWER(descripcion) = LOWER(?) AND activo = 1 LIMIT 1',
+            (descripcion,)
+        ).fetchone()
 
 
-def avanzar_cuota(fijo_id):
+def avanzar_cuota(fijo_id, conn=None):
     """Incrementa cuota_actual del gasto fijo. Si llega a total_cuotas, lo elimina."""
-    conn = conectar()
-    fijo = conn.execute('SELECT * FROM gastos_fijos WHERE id = ?', (fijo_id,)).fetchone()
-    if not fijo:
-        conn.close()
-        return None
-    nuevo_actual = (fijo['cuota_actual'] or 0) + 1
-    if nuevo_actual >= fijo['total_cuotas']:
-        conn.execute('DELETE FROM gastos_fijos WHERE id = ?', (fijo_id,))
-    else:
-        conn.execute('UPDATE gastos_fijos SET cuota_actual = ? WHERE id = ?', (nuevo_actual, fijo_id))
-    conn.commit()
-    conn.close()
-    return nuevo_actual
+    with _conexion(conn) as c:
+        fijo = c.execute('SELECT * FROM gastos_fijos WHERE id = ?', (fijo_id,)).fetchone()
+        if not fijo:
+            return None
+        nuevo_actual = (fijo['cuota_actual'] or 0) + 1
+        if nuevo_actual >= fijo['total_cuotas']:
+            c.execute('DELETE FROM gastos_fijos WHERE id = ?', (fijo_id,))
+        else:
+            c.execute('UPDATE gastos_fijos SET cuota_actual = ? WHERE id = ?', (nuevo_actual, fijo_id))
+        return nuevo_actual
 
 
 def verificar_gastos_fijos(mes):
